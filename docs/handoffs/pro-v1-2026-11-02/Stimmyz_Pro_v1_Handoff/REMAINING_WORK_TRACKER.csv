@@ -1,0 +1,12 @@
+﻿ID,Priority,Workstream / item,Status (DONE/PARTIAL/BLOCKED/NOT STARTED),What is implemented,Evidence / file or test link,What remains,Exact next action,Owner,Blocked by decision or access?,Launch blocker (YES/NO),Last verified date
+WS-01,P0,"Baseline, source preservation and migration plan",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-02,P0,Free quota enforcement (pads/boards/library),NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-03,P0,"Pro native UI, paywall triggers, nine themes",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-04,P0,Pro-only advanced playback settings,NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-05,P0,Google Play Billing purchase/ack integration,NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra + Owner,TO VERIFY,YES,
+WS-06,P0,"Restore, offline Pro, revocation/refunds",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra + Owner,TO VERIFY,YES,
+WS-07,P0,Remove PostHog/analytics consent and keep welcome,NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-08,P0,"Preserve local data, ZIP and over-limit behavior",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra,TO VERIFY,YES,
+WS-09,P0,"License, FFmpeg, privacy policy and Play declarations",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra + Owner,TO VERIFY,YES,
+WS-10,P0,Automated & real device regression evidence,NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Astra + Owner,TO VERIFY,YES,
+WS-11,P0,"Release signing, Play Console and internal testing",NOT STARTED,,,Astra to assess,Inspect current repository and update status with evidence,Owner + Astra,TO VERIFY,YES,

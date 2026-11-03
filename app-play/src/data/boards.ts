@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import { assertNetNewCapacity } from '../monetization/limits.ts';
 
 import { PLAY_LIBRARY_DIRECTORY, emptyOrRecoveredSnapshot, registerSnapshotParser, writeSnapshot } from './snapshot.ts';
 import {
@@ -31,7 +32,16 @@ function nextBoardsFile(): File {
 }
 
 function readBoards(): BoardCollection {
-  return emptyOrRecoveredSnapshot(COLLECTION_FILE, BACKUP_FILE, emptyBoardCollection, parseBoardCollection, nextBoardsFile());
+  const collection = emptyOrRecoveredSnapshot(COLLECTION_FILE, BACKUP_FILE, emptyBoardCollection, parseBoardCollection, nextBoardsFile());
+  // Migrate only an exact seed-shaped first-run board. Preserve names on any
+  // board that shows other edits; reruns are idempotent after this write.
+  const seed = collection.boards.find(({ id }) => id === '00000000-0000-4000-8000-000000000001');
+  const untouchedDefault = { ...emptyBoardCollection().boards[0]!, name: 'Main' };
+  if (seed?.name === 'Main' && JSON.stringify(seed) === JSON.stringify(untouchedDefault)) {
+    const migrated = { ...collection, boards: collection.boards.map((board) => board === seed ? { ...board, name: 'Main Stage' } : board) };
+    return writeSnapshot(migrated, parseBoardCollection, COLLECTION_FILE, BACKUP_FILE, nextBoardsFile());
+  }
+  return collection;
 }
 
 export function loadBoards(): BoardCollection {
@@ -39,7 +49,15 @@ export function loadBoards(): BoardCollection {
 }
 
 export function saveBoards(collection: BoardCollection): BoardCollection {
-  return writeSnapshot(collection, parseBoardCollection, COLLECTION_FILE, BACKUP_FILE, nextBoardsFile());
+  const current = readBoards();
+  const next = parseBoardCollection(collection);
+  assertNetNewCapacity('boards', current.boards.length, next.boards.length);
+  assertNetNewCapacity('padPlacements', occupiedPlacements(current), occupiedPlacements(next));
+  return writeSnapshot(next, parseBoardCollection, COLLECTION_FILE, BACKUP_FILE, nextBoardsFile());
+}
+
+function occupiedPlacements(collection: BoardCollection): number {
+  return collection.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0);
 }
 
 export function createBoard(name: string): Board {

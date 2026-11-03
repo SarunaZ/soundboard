@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 
-import { MAX_SOUNDBITES } from '../../../app-client/src/limits.ts';
+import { assertNetNewCapacity } from '../monetization/limits.ts';
 import { appendClip, generatedClipId, normalizeClipTitle, parseClipCatalog, removeClip, renameClip, type AudioExtension, type ClipCatalog, type SavedClip } from './catalog';
 import { isUuid } from './protocol';
 import { emptyOrRecoveredSnapshot, PLAY_LIBRARY_DIRECTORY, recoverSnapshotTransaction, registerSnapshotParser, writeSnapshot, writeSnapshotTransaction } from './snapshot.ts';
@@ -9,7 +9,7 @@ import { parseBoardCollection } from './boardModel.ts';
 import { clearClipArtwork, createArtworkReferenceChecker, loadClipPresentations, parsePresentations, presentationReferencesArtwork, removeClipPresentation, setClipPresentation, type ClipArtwork, type ClipPresentation } from './presentation.ts';
 import { deleteOwnedArtwork, pruneOwnedArtwork, resolveArtworkUri } from '../media/artwork.ts';
 import { loadClipPlaybackPreferences, parseClipPlaybackPreferences } from './clipPlayback.ts';
-import { allocateNextPadColorIndex } from './preferences.ts';
+import { allocateNextPadColorIndex, loadPlayPreferences, parsePlayPreferences } from './preferences.ts';
 import { padGradientForClipId, padGradientStops } from './padColors.ts';
 
 const CATALOG_FILE = new File(PLAY_LIBRARY_DIRECTORY, 'catalog.json');
@@ -52,9 +52,8 @@ function persistCatalog(catalog: ClipCatalog): ClipCatalog {
 }
 
 export function assertLibraryCapacity(): void {
-  if (readCatalog().clips.length >= MAX_SOUNDBITES) {
-    throw new Error(`The library is full. It can hold up to ${MAX_SOUNDBITES} soundbites.`);
-  }
+  const count = readCatalog().clips.length;
+  assertNetNewCapacity('librarySounds', count, count + 1);
 }
 
 export function localClipUri(id: string): string {
@@ -120,6 +119,9 @@ export function commitImportedClip(entry: SavedClip): LocalClip {
   const file = audioFile(validated.id, validated.extension ?? 'm4a');
   if (!file.exists || file.size <= 0) throw new Error('The imported audio file is missing or empty.');
   const catalog = readCatalog();
+  if (!catalog.clips.some(({ id }) => id === validated.id)) {
+    assertNetNewCapacity('librarySounds', catalog.clips.length, catalog.clips.length + 1);
+  }
   persistCatalog(appendClip(catalog, validated));
   return { ...validated, extension: validated.extension ?? 'm4a', uri: file.uri, missing: false };
 }
@@ -129,8 +131,7 @@ export interface PreparedClipImport {
   skipped: number;
 }
 
-/** Check capacity and private paths before the transfer starts writing any files. */
-export function prepareImportedClips(entries: readonly SavedClip[]): PreparedClipImport {
+function prepareClipBatch(entries: readonly SavedClip[], checkQuota: boolean): PreparedClipImport {
   const validated = parseClipCatalog({ version: 1, clips: [...entries] }).clips;
   const catalog = readCatalog();
   const existingIds = new Set(catalog.clips.map((clip) => clip.id));
@@ -141,9 +142,7 @@ export function prepareImportedClips(entries: readonly SavedClip[]): PreparedCli
     return true;
   });
   const skipped = validated.length - additions.length;
-  if (catalog.clips.length + additions.length > MAX_SOUNDBITES) {
-    throw new Error(`The library can hold up to ${MAX_SOUNDBITES} soundbites. Remove some sounds before importing this folder.`);
-  }
+  if (checkQuota && additions.length > 0) assertNetNewCapacity('librarySounds', catalog.clips.length, catalog.clips.length + additions.length);
 
   const destinations = additions.map((clip) => ({ clip, file: audioFile(clip.id, clip.extension ?? 'm4a') }));
   for (const { clip, file } of destinations) {
@@ -152,15 +151,27 @@ export function prepareImportedClips(entries: readonly SavedClip[]): PreparedCli
   return { entries: additions, skipped };
 }
 
+/** Check capacity and private paths before a folder transfer starts writing any files. */
+export function prepareImportedClips(entries: readonly SavedClip[]): PreparedClipImport {
+  return prepareClipBatch(entries, true);
+}
+
+/**
+ * Validate IDs and destination paths for manual ZIP restore without applying
+ * product quotas. Keep this restore-only: the ZIP transaction preserves valid
+ * over-limit backups and rechecks file collisions before copying.
+ */
+export function prepareRestoredClips(entries: readonly SavedClip[]): PreparedClipImport {
+  return prepareClipBatch(entries, false);
+}
+
 /** Commit a completed folder import in one catalog snapshot, preserving existing order. */
-export function commitImportedClips(prepared: PreparedClipImport): { imported: LocalClip[]; skipped: number } {
+export function commitImportedClips(prepared: PreparedClipImport, options?: { boards: import('./boardModel.ts').BoardCollection; expectedBoards: import('./boardModel.ts').BoardCollection }): { imported: LocalClip[]; skipped: number } {
   const additions = parseClipCatalog({ version: 1, clips: [...prepared.entries] }).clips;
   const catalog = readCatalog();
   const existingIds = new Set(catalog.clips.map((clip) => clip.id));
   if (additions.some((clip) => existingIds.has(clip.id))) throw new Error('The Library changed during import. Try importing the folder again.');
-  if (catalog.clips.length + additions.length > MAX_SOUNDBITES) {
-    throw new Error(`The library can hold up to ${MAX_SOUNDBITES} soundbites. Remove some sounds before importing this folder.`);
-  }
+  if (additions.length > 0) assertNetNewCapacity('librarySounds', catalog.clips.length, catalog.clips.length + additions.length);
   const destinations = additions.map((clip) => ({ clip, file: audioFile(clip.id, clip.extension ?? 'm4a') }));
   for (const { clip, file } of destinations) {
     if (!file.exists || file.size <= 0) throw new Error(`The copied audio for “${clip.title}” is missing or empty.`);
@@ -171,6 +182,7 @@ export function commitImportedClips(prepared: PreparedClipImport): { imported: L
   const oldPresentations = loadClipPresentations();
   const nextPresentations = { ...oldPresentations };
   const changedPresentations: string[] = [];
+  let nextPreferences = options ? loadPlayPreferences() : undefined;
   const rollbackPresentations = () => {
     for (const id of changedPresentations.reverse()) {
       removeClipPresentation(id);
@@ -180,15 +192,27 @@ export function commitImportedClips(prepared: PreparedClipImport): { imported: L
   try {
     for (const clip of additions) {
       if (oldPresentations[clip.id]?.color) continue;
-      const colorIndex = allocateNextPadColorIndex();
+      const colorIndex = options ? nextPreferences!.nextPadColorIndex : allocateNextPadColorIndex();
       const [color, colorEnd] = padGradientStops(colorIndex);
       nextPresentations[clip.id] = { ...oldPresentations[clip.id], color, colorEnd, colorIndex };
-      setClipPresentation(clip.id, nextPresentations[clip.id]!);
+      if (!options) setClipPresentation(clip.id, nextPresentations[clip.id]!);
+      else nextPreferences = { ...nextPreferences!, nextPadColorIndex: colorIndex + 1 };
       changedPresentations.push(clip.id);
     }
-    persistCatalog(next);
+    if (options) {
+      if (JSON.stringify(loadBoards()) !== JSON.stringify(options.expectedBoards)) throw new Error('The boards changed during import. Try importing the folder again.');
+      assertBoardImportCapacity(loadBoards(), options.boards);
+      writeSnapshotTransaction([
+        { name: 'boards.json', value: options.boards, parse: parseBoardCollection },
+        { name: 'presentation.json', value: { version: 1, clips: nextPresentations }, parse: parsePresentations },
+        { name: 'preferences.json', value: nextPreferences!, parse: parsePlayPreferences },
+        { name: 'catalog.json', value: next, parse: parseClipCatalog },
+      ]);
+    } else persistCatalog(next);
   } catch (error) {
-    try { rollbackPresentations(); } catch (rollbackError) { throw new Error(`Could not import the clips: ${String(error)}. Color metadata rollback also failed: ${String(rollbackError)}`); }
+    if (!options) {
+      try { rollbackPresentations(); } catch (rollbackError) { throw new Error(`Could not import the clips: ${String(error)}. Color metadata rollback also failed: ${String(rollbackError)}`); }
+    }
     throw error;
   }
   return {
@@ -198,6 +222,15 @@ export function commitImportedClips(prepared: PreparedClipImport): { imported: L
     }),
     skipped: prepared.skipped,
   };
+}
+
+function occupiedPlacements(collection: import('./boardModel.ts').BoardCollection): number {
+  return collection.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0);
+}
+
+function assertBoardImportCapacity(current: import('./boardModel.ts').BoardCollection, next: import('./boardModel.ts').BoardCollection): void {
+  assertNetNewCapacity('boards', current.boards.length, next.boards.length);
+  assertNetNewCapacity('padPlacements', occupiedPlacements(current), occupiedPlacements(next));
 }
 
 export function renameLocalClip(id: string, title: string): void {

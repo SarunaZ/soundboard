@@ -1,5 +1,14 @@
 # Soundboard
 
+The [November 2 Stimmyz Pro handoff report](docs/production/pro-v1-2026-11-02/ASTRA_IMPLEMENTATION_REPORT_FILLED.md)
+tracks the current Play source, verification evidence and remaining launch work.
+It supersedes the older analytics/onboarding direction below: both tiers have no
+app usage analytics or ads, first run is welcome-only, and Free has 50 global
+occupied pad placements, three boards and 100 saved sounds. Pro adds capacity
+and advanced playback through a one-time Google Play product. Local source and
+unsigned test builds are distinct from a verified purchase or approved release;
+the report records the unresolved billing, device, policy and owner gates.
+
 The [October 30 first-run onboarding](docs/play-first-run-onboarding-2026-10-30.md)
 adds Welcome and an explicit two-button privacy choice to Play. Completion is
 stored separately from consent and portable backups. Analytics activation is
@@ -364,5 +373,7 @@ access restrictions; see the current-direction section in [DESIGN.md](DESIGN.md)
 The old app's Library offers **Export soundbites**. Choose a shared folder,
 then select the created `Soundboard-transfer-…` folder using Stimmyz's
 **Library → Import soundbites**. The transfer copies saved audio and names,
-keeps existing clips, and skips already imported IDs. Board layouts are not
-migrated. See the [transfer guide and verification](docs/soundbite-transfer.md).
+carries occupied pad placements and board settings, keeps existing clips, and
+skips already imported IDs. Bundled/remote defaults and artwork are excluded;
+re-export from the updated old app to include board placements in older folders.
+See the [transfer guide and verification](docs/soundbite-transfer.md).

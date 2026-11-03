@@ -11,13 +11,17 @@ import { Icon } from './Icons';
 import { calculateBoardGrid, calculateBoardTileHeight } from './boardLayout';
 import { clampScrollOffset, edgeScrollStep, gridIndexAtPoint } from '../../../app-client/src/board/reorderGeometry';
 import { gridIndexToPadIndex, gridItemCountWithQuickAdd } from './quickAddGrid';
-import { boardDistanceFromEnd, boardPageCount, boardPageSlice, boardSoundsPerPage, nextBoardBatchCount, shouldAutoLoadBoardSounds } from './boardNavigation';
+import { appendTrailingFreePad, boardDistanceFromEnd, boardPageCountWithTrailingPad, boardPageSlice, boardSoundsPerPage, nextBoardBatchCount, shouldAutoLoadBoardSounds, trailingPadVisible } from './boardNavigation';
 import { boardNeedsScrollRail, boardScrollRailGeometry, boardScrollRailOffset, boardScrollRailShouldLoadMore } from './boardScrollRail';
+import { boardRevealPlan } from './boardReveal';
 import type { Theme } from './theme';
+import { QuotaExceededError } from '../monetization/limits';
 import { contrastForeground, iconChoices } from './theme';
 import { PROTECTED_HOLD_MS, holdProgress, movedBeyondHoldThreshold, runBoardHold } from './boardHold';
 import { PadGradient } from './PadGradient';
-import { trackAnalytics } from '../analytics/productAnalytics';
+import { LibraryScreen } from './LibraryScreen';
+
+const TRAILING_PAD_ID = '__virtual_trailing_empty__';
 
 type Props = {
   theme: Theme;
@@ -25,13 +29,16 @@ type Props = {
   clips: LocalClip[];
   onChange: (collection: BoardCollection) => void;
   onPlay: (clip: LocalClip, padId: string, boardId: string, protectedPlayback?: boolean) => Promise<void> | void;
-  onProtectedPlaybackUsed?: (clip: LocalClip) => void;
   onCreate: (boardId: string, padId?: string, initialAction?: 'file' | 'record' | 'device-audio') => void;
   onAddClip: () => void;
   onOpenLibrary: (target?: { boardId: string; padId?: string }) => void;
+  onAssignClip: (clip: LocalClip, target: { boardId: string; padId?: string }) => void;
   onAppearance?: () => void;
   onPlaybackOptions?: (soundId: string) => void;
+  onQuotaExceeded?: (error: QuotaExceededError) => void;
   newBoardRequest?: number;
+  revealRequest?: { id: number; boardId: string; padId: string } | null;
+  onRevealHandled?: (id: number) => void;
 };
 
 type PopupKind = 'quick' | 'pad' | 'replace' | 'move';
@@ -45,7 +52,7 @@ function blendTowardWhite(hex: string, amount: number): string {
   return `#${channels.map((channel) => Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, '0')).join('')}`;
 }
 
-export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProtectedPlaybackUsed, onCreate, onAddClip, onOpenLibrary, onPlaybackOptions, newBoardRequest }: Props) {
+export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCreate, onAddClip, onOpenLibrary, onAssignClip, onPlaybackOptions, onQuotaExceeded, newBoardRequest, revealRequest, onRevealHandled }: Props) {
   const [editing, setEditing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [charge, setCharge] = useState<{ padId: string; progress: number } | null>(null);
@@ -67,6 +74,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   const [boardSelectorOpen, setBoardSelectorOpen] = useState(false);
   const [boardSelectorSearch, setBoardSelectorSearch] = useState('');
   const [search, setSearch] = useState('');
+  const [pickerTarget, setPickerTarget] = useState<{ boardId: string; padId?: string } | null>(null);
+  const [pickerError, setPickerError] = useState('');
   const [availableWidth, setAvailableWidth] = useState(0);
   const [drag, setDrag] = useState<{ sourcePadId: string; targetPadId: string } | null>(null);
   const [selectedMovePadId, setSelectedMovePadId] = useState<string | null>(null);
@@ -84,6 +93,10 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const moved = useRef(false);
   const lastNewBoardRequest = useRef(newBoardRequest ?? 0);
+  const lastRevealRequest = useRef(0);
+  const pendingReveal = useRef<{ id: number; boardId: string; padId: string; index: number; attempts: number; requested: boolean } | null>(null);
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const userScrolled = useRef(false);
   const lastAutoLoadedCount = useRef(-1);
   const touchStartY = useRef<number | null>(null);
@@ -99,6 +112,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   const [playback, setPlayback] = useState<PlaybackSnapshot>(() => getPlaybackSnapshot());
   const [page, setPage] = useState(0);
   const [loadedCount, setLoadedCount] = useState(15);
+  const [revealedPadId, setRevealedPadId] = useState<string | null>(null);
+  const [revealMessage, setRevealMessage] = useState('');
   const { fontScale, width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const padAnimation = (padId: string) => {
@@ -140,16 +155,51 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   const columns = active.grid === '3x4' ? 3 : 4;
   const pageCapacity = columns * 4;
   const ordinaryPerPage = boardSoundsPerPage(columns);
-  const pageCount = boardPageCount(filteredPads.length, columns);
+  const hasSearch = Boolean(search.trim());
+  const pageCount = hasSearch ? Math.max(1, Math.ceil(filteredPads.length / ordinaryPerPage)) : boardPageCountWithTrailingPad(filteredPads.length, columns);
   const displayPage = Math.min(Math.max(0, page), Math.max(0, pageCount - 1));
   const pageSounds = useMemo(() => active.navigation === 'pages'
     ? boardPageSlice(filteredPads, columns, displayPage)
     : filteredPads.slice(0, Math.min(filteredPads.length, Math.max(ordinaryPerPage, loadedCount))),
   [active.navigation, filteredPads, columns, displayPage, ordinaryPerPage, loadedCount]);
-  const visiblePads = useMemo(() => pageSounds.length < ordinaryPerPage && (active.navigation === 'pages' ? displayPage + 1 >= pageCount : filteredPads.length <= ordinaryPerPage)
-    ? [...pageSounds, ...emptyPads.slice(0, ordinaryPerPage - pageSounds.length)] : pageSounds,
-  [pageSounds, ordinaryPerPage, active.navigation, displayPage, pageCount, filteredPads.length, emptyPads]);
+  const visiblePads = useMemo(() => {
+    if (hasSearch) return pageSounds;
+    const lastPage = active.navigation === 'pages' ? displayPage + 1 >= pageCount : trailingPadVisible('scroll', filteredPads.length, pageSounds.length, false);
+    if (!lastPage) return pageSounds;
+    const capacity = active.navigation === 'pages' ? Math.max(0, ordinaryPerPage - pageSounds.length) : Math.max(1, ordinaryPerPage - pageSounds.length);
+    return appendTrailingFreePad(pageSounds, emptyPads, capacity, { id: TRAILING_PAD_ID, clipId: null });
+  }, [pageSounds, ordinaryPerPage, active.navigation, displayPage, pageCount, filteredPads.length, emptyPads, hasSearch]);
   const gridItems = useMemo<BoardGridItem[]>(() => [{ kind: 'quick', key: 'quick-add' }, ...visiblePads.map((pad) => ({ kind: 'pad' as const, key: pad.id, pad }))], [visiblePads]);
+  useEffect(() => () => { if (revealTimer.current) clearTimeout(revealTimer.current); if (pendingRevealTimer.current) clearTimeout(pendingRevealTimer.current); }, []);
+  useEffect(() => {
+    if (!revealRequest || revealRequest.id === lastRevealRequest.current || active.id !== revealRequest.boardId) return;
+    const padIndex = filteredPads.findIndex((pad) => pad.id === revealRequest.padId);
+    if (padIndex < 0) return;
+    lastRevealRequest.current = revealRequest.id;
+    const plan = boardRevealPlan({ padIndex, navigation: active.navigation, columns, loadedCount });
+    pendingReveal.current = { ...revealRequest, index: plan.rowIndex, attempts: 0, requested: false };
+    onRevealHandled?.(revealRequest.id);
+    setRevealedPadId(revealRequest.padId);
+    setRevealMessage(`Added to ${active.name}, Pad ${active.pads.findIndex((pad) => pad.id === revealRequest.padId) + 1}.`);
+    if (revealTimer.current) clearTimeout(revealTimer.current);
+    revealTimer.current = setTimeout(() => { setRevealedPadId(null); setRevealMessage(''); }, 4_000);
+    if (pendingRevealTimer.current) clearTimeout(pendingRevealTimer.current);
+    pendingRevealTimer.current = setTimeout(() => { if (pendingReveal.current?.id === revealRequest.id) pendingReveal.current = null; }, 10_000);
+    if (active.navigation === 'pages' && plan.page !== displayPage) selectPage(plan.page, true);
+    if (active.navigation === 'scroll' && plan.loadedCount > loadedCount) setLoadedCount(plan.loadedCount);
+  }, [revealRequest, onRevealHandled, active.id, active.name, active.navigation, active.pads, filteredPads, columns, loadedCount, displayPage]);
+  useEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending || pending.requested || pending.boardId !== active.id || availableWidth <= 0 || scrollMetrics.viewportHeight <= 0 ||
+      scrollMetrics.contentHeight + 1 < (pending.index + 1) * (tileHeight + layout.gap) || !pageSounds.some((pad) => pad.id === pending.padId)) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled || pendingReveal.current?.id !== pending.id) return;
+      pending.requested = true;
+      scrollRef.current?.scrollToIndex({ index: pending.index, viewPosition: 0.28, animated: false });
+    }, 80);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [active.id, pageSounds, displayPage, loadedCount, availableWidth, scrollMetrics.viewportHeight, scrollMetrics.contentHeight, tileHeight, layout.gap]);
   const cancelDrag = useCallback(() => {
     pointer.current = null;
     activeDrag.current = null;
@@ -189,7 +239,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   const scrollRailPan = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: (_event, gesture) => { cancelPadHold(); userScrolled.current = true; scrollRailStart.current = { y: gesture.y0, offset: scroll.current.offset }; },
+    onPanResponderGrant: (_event, gesture) => { cancelPadHold(); pendingReveal.current = null; userScrolled.current = true; scrollRailStart.current = { y: gesture.y0, offset: scroll.current.offset }; },
     onPanResponderMove: (_event, gesture) => {
       const start = scrollRailStart.current;
       if (!start) return;
@@ -268,9 +318,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
     const resolution = runBoardHold(Date.now() - activeHold.startedAt, cancelled || activeHold.cancelled, {
       tap: () => {},
       protect: () => {
-        if (protectPad(activeHold.runtimePadId)) {
-          void activeHold.playPromise?.then(() => onProtectedPlaybackUsed?.(clip)).catch(() => {});
-        } else {
+        if (!protectPad(activeHold.runtimePadId)) {
           const snapshot = getPlaybackSnapshot();
           const alreadyProtected = snapshot.voices.some((voice) => voice.protected && voice.soundId === clip.id)
             || snapshot.pendingProtected.some((voice) => voice.soundId === clip.id);
@@ -325,8 +373,11 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   }, []);
   useEffect(() => {
     cancelPadHold();
-    setPage(active.pageIndex);
-    setLoadedCount((active.grid === '3x4' ? 3 : 4) * 4 - 1);
+    const revealing = pendingReveal.current?.boardId === active.id;
+    if (!revealing) {
+      setPage(active.pageIndex);
+      setLoadedCount((active.grid === '3x4' ? 3 : 4) * 4 - 1);
+    }
     userScrolled.current = false;
     lastAutoLoadedCount.current = -1;
     scroll.current.offset = 0;
@@ -382,7 +433,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
       columns: layout.columns, gap: layout.gap, padding: 0, itemHeight: tileHeight,
     });
     const padIndex = gridIndexToPadIndex(index);
-    const targetPadId = padIndex === null ? sourcePadId : visiblePads[padIndex]?.id ?? sourcePadId;
+    const candidateTargetPadId = padIndex === null ? sourcePadId : visiblePads[padIndex]?.id ?? sourcePadId;
+    const targetPadId = candidateTargetPadId === TRAILING_PAD_ID ? sourcePadId : candidateTargetPadId;
     const current = activeDrag.current;
     if (current?.sourcePadId !== sourcePadId) return;
     activeDrag.current = { sourcePadId, targetPadId };
@@ -582,10 +634,10 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
     const name = boardName.trim().slice(0, 40);
     if (!name) return;
     try {
-      const created = persistBoard(name);
-      trackAnalytics('board_created', { grid: created.grid, navigation: created.navigation });
+      persistBoard(name);
       onChange(loadBoards());
     } catch (error) {
+      if (error instanceof QuotaExceededError) { onQuotaExceeded?.(error); return; }
       Alert.alert('Could not create board', error instanceof Error ? error.message : 'Try another board name.');
     }
     setBoardName(''); setNewBoard(false); setPopup(null);
@@ -651,7 +703,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
     setLoadedCount(nextBoardBatchCount(pageSounds.length, filteredPads.length, columns));
   }
 
-  function selectPage(nextPage: number) {
+  function selectPage(nextPage: number, automaticReveal = false) {
+    if (!automaticReveal) pendingReveal.current = null;
     const pageIndex = Math.min(Math.max(0, nextPage), Math.max(0, pageCount - 1));
     setPage(pageIndex);
     if (!search.trim() && pageIndex !== active.pageIndex) onChange(setBoardPreferences(active.id, { pageIndex }));
@@ -662,6 +715,27 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
     const clip = pad.clipId ? clipById.get(pad.clipId) : undefined;
     if (clip && !clip.missing) void Promise.resolve(onPlay(clip, `${active.id}:${pad.id}`, active.id)).catch((error) => Alert.alert('Could not play sound', error instanceof Error ? error.message : 'Playback could not start.'));
     else onCreate(active.id, pad.id);
+  }
+
+  function openSoundPicker(pad?: BoardPad) {
+    Keyboard.dismiss();
+    cancelPadHold();
+    cancelDragAndSelection();
+    setPopup(null);
+    setPickerError('');
+    setPickerTarget({ boardId: active.id, ...(pad && pad.id !== TRAILING_PAD_ID ? { padId: pad.id } : {}) });
+  }
+
+  function assignPickedClip(clip: LocalClip) {
+    if (!pickerTarget) return;
+    try {
+      onAssignClip(clip, pickerTarget);
+      setPickerTarget(null);
+      setPickerError('');
+    } catch (error) {
+      if (error instanceof QuotaExceededError) { onQuotaExceeded?.(error); return; }
+      setPickerError(error instanceof Error ? error.message : 'Could not assign this sound. Try again.');
+    }
   }
 
   function stopProtectedPad(pad: BoardPad, clip?: LocalClip) {
@@ -682,6 +756,9 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
   }
 
   return <View style={styles.root}>
+    {revealMessage ? <View accessibilityLiveRegion="polite" style={[styles.revealNotice, { backgroundColor: theme.surfaceAlt, borderColor: theme.accent }]}>
+      <Icon name="check" size={17} color={theme.accent} /><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>{revealMessage}</Text>
+    </View> : null}
     <View style={styles.boardControls}>
       <Pressable onPress={openBoardSelector} accessibilityRole="button" accessibilityLabel={`Choose board, current board ${active.name}`} style={[styles.boardButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
         <Icon name="controller" size={25} color={theme.accent} cutColor={theme.background} />
@@ -700,12 +777,14 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
     <View ref={viewportRef} collapsable={false} onLayout={measureViewport} {...pan.panHandlers} style={{ flex: 1 }}>
     <FlatList ref={scrollRef} onLayout={measureListViewport} style={{ flex: 1 }} data={gridItems} numColumns={columns} key={`${active.id}:${columns}:${active.navigation}`} keyExtractor={(item) => item.key}
       windowSize={5} initialNumToRender={pageCapacity} maxToRenderPerBatch={pageCapacity} updateCellsBatchingPeriod={50}
-      columnWrapperStyle={styles.gridRow} ItemSeparatorComponent={() => <View style={{ height: layout.gap }} />} scrollEnabled={!drag} onScrollBeginDrag={() => { userScrolled.current = true; cancelPadHold(); }} onScroll={(event) => {
+      columnWrapperStyle={styles.gridRow} ItemSeparatorComponent={() => <View style={{ height: layout.gap }} />} scrollEnabled={!drag} onScrollBeginDrag={() => { pendingReveal.current = null; userScrolled.current = true; cancelPadHold(); }} onScroll={(event) => {
         const metrics = event.nativeEvent;
         scroll.current.offset = metrics.contentOffset.y;
         scroll.current.contentHeight = metrics.contentSize.height;
         scroll.current.viewportHeight = metrics.layoutMeasurement.height;
         setScrollMetrics({ ...scroll.current });
+        const pending = pendingReveal.current;
+        if (pending?.boardId === active.id && pending.requested && metrics.contentOffset.y >= Math.max(0, (tileHeight + layout.gap) * pending.index - metrics.layoutMeasurement.height * 0.75)) pendingReveal.current = null;
         if (metrics.contentSize.height > metrics.layoutMeasurement.height + 1) setRailVisibleScope(railScope);
         const distanceFromEnd = boardDistanceFromEnd(metrics.contentSize.height, metrics.layoutMeasurement.height, metrics.contentOffset.y);
         maybeLoadMoreSounds(distanceFromEnd, Math.max(120, metrics.layoutMeasurement.height * 0.6));
@@ -723,6 +802,16 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
         setScrollMetrics({ ...scroll.current });
         if (height > scroll.current.viewportHeight + 1) setRailVisibleScope(railScope);
       }}
+      onScrollToIndexFailed={(info) => {
+        const pending = pendingReveal.current;
+        if (!pending || pending.index !== info.index || pending.attempts >= 1) { if (pending?.index === info.index) pendingReveal.current = null; return; }
+        pending.attempts += 1;
+        scrollRef.current?.scrollToOffset({ offset: Math.max(0, info.averageItemLength * info.index), animated: false });
+        setTimeout(() => {
+          if (pendingReveal.current?.id === pending.id) { pending.requested = true; scrollRef.current?.scrollToIndex({ index: pending.index, viewPosition: 0.28, animated: false }); }
+        }, 100);
+      }}
+      getItemLayout={(_data, index) => ({ length: tileHeight + layout.gap, offset: (tileHeight + layout.gap) * index, index })}
       contentContainerStyle={[styles.grid, { paddingBottom: 12 }]} keyboardShouldPersistTaps="handled" extraData={{ editing, selectedMovePadId, drag, playback, theme }}
       onEndReached={() => maybeLoadMoreSounds(boardDistanceFromEnd(scroll.current.contentHeight, scroll.current.viewportHeight, scroll.current.offset), Math.max(120, scroll.current.viewportHeight * 0.6))}
       onEndReachedThreshold={0.6}
@@ -742,7 +831,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
       </View>;
       const pad = item.pad;
       {
-        const index = active.pads.findIndex((item) => item.id === pad.id);
+        const storedIndex = active.pads.findIndex((item) => item.id === pad.id);
+        const index = storedIndex >= 0 ? storedIndex : active.pads.length;
         const clip = pad.clipId ? clipById.get(pad.clipId) : undefined;
         const padLabel = pad.label || clip?.title || `Pad ${index + 1}`;
         const color = pad.color || clip?.color || theme.primary;
@@ -779,11 +869,14 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
                 touchPressLatch.current.set(runtimePadId, timer);
               }
             } : undefined}
-            onPress={editing ? selectedMovePadId ? () => selectOrMove(pad.id) : () => openPad(pad) : () => playPadNow(pad)}
+            onPress={pad.clipId === null
+              ? editing && selectedMovePadId && pad.id !== TRAILING_PAD_ID ? () => selectOrMove(pad.id) : () => openSoundPicker(pad)
+              : editing ? selectedMovePadId ? () => selectOrMove(pad.id) : () => openPad(pad)
+                : () => playPadNow(pad)}
             accessibilityRole="button" accessibilityActions={!editing && usableClip && !soundProtected ? [{ name: 'activate', label: `Play ${padLabel}` }, { name: 'protectPlayback', label: 'Protect playback' }] : undefined}
             onAccessibilityAction={!editing && usableClip && !soundProtected ? (event) => { if (event.nativeEvent.actionName === 'protectPlayback') accessibilityProtect(pad, clip!); else if (event.nativeEvent.actionName === 'activate') playPadNow(pad); } : undefined}
             accessibilityState={{ selected: isSelected, disabled: soundProtected }}
-            accessibilityLabel={editing ? selectedMovePadId ? `Move to ${padLabel}` : clip ? `Play ${padLabel}. Use its grip to move.` : `Add sound to ${padLabel}` : soundProtected ? `${padLabel}, protected playback. Disabled until playback finishes or you stop it.` : voice ? `${padLabel}, playing. Hold one second to protect playback.` : clip ? `Play ${padLabel}. Hold one second to protect playback.` : `Add sound to ${padLabel}`}
+            accessibilityLabel={`${editing ? selectedMovePadId ? `Move to ${padLabel}` : clip ? `Play ${padLabel}. Use its grip to move.` : `Add sound to ${padLabel}` : soundProtected ? `${padLabel}, protected playback. Disabled until playback finishes or you stop it.` : voice ? `${padLabel}, playing. Hold one second to protect playback.` : clip ? `Play ${padLabel}. Hold one second to protect playback.` : `Add sound to ${padLabel}`}${revealedPadId === pad.id ? '. Newly added sound.' : ''}`}
             style={({ pressed }) => [styles.tile, {
               backgroundColor: pad.clipId !== null ? color : theme.surface,
               borderColor: pad.clipId !== null ? 'transparent' : theme.border,
@@ -794,6 +887,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
             {clip && usableClip ? <PadGradient colors={gradientStops} style={StyleSheet.absoluteFill} /> : null}
             {soundProtected ? <View pointerEvents="none" style={styles.protectedDisabledOverlay} /> : null}
             <Animated.View pointerEvents="none" style={[styles.pressFlash, { opacity: animation.highlight }]} />
+            {revealedPadId === pad.id ? <View pointerEvents="none" style={[styles.tileHighlight, { borderColor: theme.focus }]} /> : null}
             {artworkUri ? <Image source={{ uri: artworkUri }} onError={() => setFailedArtworkUris((current) => new Set(current).add(artworkUri))} resizeMode="contain" style={styles.padArtwork} />
               : <View style={styles.padIconArea}><Text allowFontScaling={false} style={[styles.tileIcon, { color: foreground }, !clip && { color: theme.muted }]}>{icon}</Text></View>}
             <View style={[styles.padFooter, editing && styles.padFooterEditing]}><Text numberOfLines={2} ellipsizeMode="tail" style={[styles.tileLabel, { color: foreground }, !clip && { color: theme.muted }]}>{padLabel}</Text>
@@ -816,7 +910,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
           }} accessibilityRole="button" accessibilityLabel={`Options for ${padLabel}`} style={styles.menuButton}>
             <View pointerEvents="none" style={styles.moreGlyphPosition}><Icon name="more" size={19} color={foreground} /></View>
           </Pressable> : null}
-          {editing ? <Pressable accessibilityRole="button" accessibilityLabel={`Move ${padLabel}. Tap to select a source, then tap a destination.`}
+          {editing && pad.id !== TRAILING_PAD_ID ? <Pressable accessibilityRole="button" accessibilityLabel={`Move ${padLabel}. Tap to select a source, then tap a destination.`}
             accessibilityState={{ selected: isSelected }} onPress={() => selectedMovePadId && selectedMovePadId !== pad.id ? selectOrMove(pad.id) : setSelectedMovePadId((current) => current === pad.id ? null : pad.id)} style={styles.dragGrip}>
             <Text allowFontScaling={false} style={[styles.dragGripGlyph, { color: clip ? foreground : theme.muted }]}>⠿</Text>
           </Pressable> : null}
@@ -998,11 +1092,22 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onProt
         </View>
       </Panel></View>
     </Modal>
+    <Modal visible={pickerTarget !== null} transparent animationType="fade" onRequestClose={() => { Keyboard.dismiss(); setPickerTarget(null); setPickerError(''); }} accessibilityViewIsModal>
+      <View style={styles.pickerScrim}>
+        {pickerTarget ? <KeyboardAvoidingView style={styles.pickerAvoid} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={[styles.pickerPanel, { backgroundColor: theme.background, borderColor: theme.border }]}>
+            <LibraryScreen theme={theme} clips={clips} boards={collection} onPlay={(clip) => { void Promise.resolve(onPlay(clip, clip.id, active.id)).catch((error) => Alert.alert('Could not preview sound', error instanceof Error ? error.message : 'Playback could not start.')); }} onRename={() => {}} onDelete={() => {}} onAddToBoard={() => {}}
+              pickerMode onPickClip={assignPickedClip} onClosePicker={() => { Keyboard.dismiss(); setPickerTarget(null); setPickerError(''); }} />
+            {pickerError ? <Text accessibilityLiveRegion="polite" style={{ color: theme.danger, fontSize: 12, lineHeight: 17 }}>{pickerError}</Text> : null}
+          </View>
+        </KeyboardAvoidingView> : null}
+      </View>
+    </Modal>
   </View>;
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, gap: 12 }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10 }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
+  root: { flex: 1, gap: 12 }, revealNotice: { minHeight: 40, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10 }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
   boardSelectorRoot: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16, backgroundColor: 'rgba(0,0,0,0.58)' }, boardSelectorKeyboard: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' },
   boardSelector: { flexShrink: 1, alignSelf: 'center', borderWidth: 1, borderRadius: 20, padding: 16, gap: 12, elevation: 16, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 7 } },
   boardSelectorHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }, boardSelectorTitle: { flex: 1, fontSize: 20, lineHeight: 26, fontWeight: '800' }, boardSelectorClose: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
@@ -1027,6 +1132,7 @@ const styles = StyleSheet.create({
   popupRoot: { flex: 1 }, popup: { position: 'absolute', borderWidth: 1, borderRadius: 14, paddingVertical: 4, overflow: 'hidden', elevation: 14, shadowColor: '#000000', shadowOpacity: 0.22, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } },
   popupRow: { minHeight: 48, height: 48, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 }, popupLabel: { flex: 1, fontSize: 12, fontWeight: '600' },
   dialogScrim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(0,0,0,0.58)' }, dialog: { width: '100%', maxWidth: 400, alignSelf: 'center', gap: 16 },
+  pickerScrim: { flex: 1, justifyContent: 'center', padding: 12, backgroundColor: 'rgba(0,0,0,0.58)' }, pickerAvoid: { flex: 1, justifyContent: 'center' }, pickerPanel: { width: '100%', maxWidth: 440, height: '88%', maxHeight: 760, alignSelf: 'center', borderWidth: 1, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 8, overflow: 'hidden' },
   boardSettingsAvoid: { flex: 1, justifyContent: 'center' }, boardSettingsScroll: { flexGrow: 1, justifyContent: 'center', paddingVertical: 8 }, boardSettingsDialog: { width: '100%', maxWidth: 400, alignSelf: 'center', gap: 12 }, boardSettingsHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 }, settingsIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, settingsEyebrow: { fontSize: 10, lineHeight: 15, letterSpacing: 1.1, fontWeight: '900' }, settingsTitle: { fontSize: 18, lineHeight: 23, fontWeight: '800' }, settingsClose: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, settingsIntro: { fontSize: 11, lineHeight: 16 }, settingsDivider: { height: StyleSheet.hairlineWidth, width: '100%' }, settingsFootnote: { borderRadius: 13, paddingHorizontal: 12, paddingVertical: 9 }, renameBoardButton: { minHeight: 40, paddingHorizontal: 12, borderRadius: 12, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8 }, boardRenameForm: { gap: 10 }, boardNameInput: { minHeight: 45, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, fontSize: 15 }, boardOrderRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, boardOrderActions: { flexDirection: 'row', gap: 7 }, boardOrderButton: { minHeight: 44, borderRadius: 12, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, deleteBoardButton: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
   nameInput: { minHeight: 50, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, fontSize: 16 },
 });

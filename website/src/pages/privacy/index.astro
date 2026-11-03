@@ -6,7 +6,7 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
 <SiteLayout
   page="privacy"
   title="Privacy Policy — Stimmyz"
-  description="How Stimmyz handles audio, local soundboards, optional services, and privacy choices in the Android beta."
+  description="Review draft describing local media, Google Play purchases, and privacy choices for the Stimmyz Free/Pro source candidate."
   themeColor="#fbfaf7"
   noIndex={true}
 >
@@ -18,7 +18,7 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
         How Stimmyz handles recordings, imported sounds, artwork, and your choices.
       </p>
       <div class="policy-timestamp">
-        Draft for approval · October 31, 2026 · Android beta and this website
+        Candidate source draft · November 2, 2026 · Android Free/Pro and this website
       </div>
     </div>
     <div class="container policy-content">
@@ -27,7 +27,8 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
         <a href="#overview">Overview</a>
         <a href="#controller">Who is responsible for your information?</a>
         <a href="#access">Information used by the Android app</a>
-        <a href="#analytics">Analytics in this beta</a>
+          <a href="#analytics">Usage analytics</a>
+          <a href="#purchases">Google Play purchases</a>
         <a href="#storage">Where content is stored and how it can be shared</a>
         <a href="#retention">Backups, retention, and deletion</a>
         <a href="#website">Our website</a>
@@ -39,21 +40,24 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
       </aside>
       <article class="policy-article">
         <div class="draft-banner" role="note">
-          <strong>Review draft — not yet approved for Google Play.</strong>
-          Verify the owner and provider facts and complete the release checks in
+          <strong>Candidate review draft — not approved for Google Play.</strong>
+          The final binary and network behavior have not been verified. Confirm the
+          owner and provider facts and complete the release checks in
           <code>website/PRIVACY_REVIEW.md</code> before publication.
         </div>
         <div class="policy-summary">
           <p>
-            <strong>In short:</strong> The current Stimmyz Android beta keeps
-            recordings, imported sounds, artwork, and boards locally. Usage analytics
-            are disabled. Manual ZIP backups are user-controlled; website visits and
-            contact messages are processed by service providers as explained below.
+            <strong>In short:</strong> The Stimmyz Free/Pro source candidate keeps
+            recordings, imported sounds, artwork, boards, and playback preferences on
+            your device and does not add app usage analytics or advertising. Pro is a
+            one-time Google Play purchase. Manual ZIP backups are user-controlled and
+            do not transfer purchase ownership. Website visits and contact messages are
+            processed by service providers as explained below.
           </p>
         </div>
         <p>
-          <strong>Last updated:</strong> October 31, 2026 (draft for owner approval;
-          update to actual publication date).
+            <strong>Last updated:</strong> November 2, 2026 (candidate source draft for
+            owner approval; set the actual publication date before release).
         </p>
         <section aria-labelledby="overview">
           <h2 id="overview">1. Overview</h2>
@@ -64,13 +68,12 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
             device rather than in a Stimmyz cloud account.
           </p>
           <p>
-            <strong>For the analytics-disabled beta described here, Stimmyz does not
-            send usage-analytics events.</strong> The app includes an inactive PostHog
-            software component, but its analytics transport is disabled in this build.
-            There are no advertising integrations, app accounts, or cloud
-            synchronization of your sounds in this release. If this changes in a future
-            version, we will update this policy and provide any required choices before
-            enabling the new processing.
+            The new Free/Pro source candidate removes the PostHog component and app
+            usage-analytics instrumentation, and has no app analytics consent or age
+            question. It also has no advertising integration, app account, or cloud
+            synchronization of your sounds. The exact release binary, active Play
+            tracks, and network behavior have not yet been verified, so this draft does
+            not claim those checks are complete.
           </p>
           <p>
             This policy covers the app, our website, and messages you send to us.
@@ -118,47 +121,76 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
           <p>
             <strong>Saved content and settings.</strong> Stimmyz stores the clips you
             create or import, their names and edits, artwork, library entries, board/pad
-            assignments, and preferences such as volume and appearance on your device.
-            It also keeps local first-run and privacy-setting state necessary for the
-            app to work.
+            assignments, and preferences such as volume, appearance, and sound
+            playback settings on your device. It also keeps local first-run completion
+            state needed by the app.
           </p>
           <p>
-            These features work without an account or optional analytics. Denying a
+            These features work without a Stimmyz account or app usage analytics. Denying a
             feature-specific permission may prevent that feature from working, but does
             not disable unrelated soundboard features.
           </p>
+          <h3 id="purchases">Google Play purchases</h3>
+          <p>
+            Stimmyz Pro is an optional one-time digital purchase made through Google
+            Play using the product ID <code>stimmyz_pro_lifetime</code>. Google processes checkout, payment details, and the Google account
+            used to buy or restore the product under
+            <a href="https://policies.google.com/privacy">Google's privacy policy</a>
+            and its purchase terms. The app receives purchase state and acknowledgment
+            information through Google Play Billing and keeps a private local
+            entitlement cache and last successful check time to enable Pro features.
+            The app uses the Google Play Billing SDK on the device; this client-side
+            check is not a guarantee of remote or server-side verification by Stimmyz.
+            The source candidate has no Stimmyz account, payment form, or purchase
+            verification backend. The exact Billing SDK and final binary still need
+            verification.
+          </p>
+          <p>
+            When the app cannot reach Google Play, it may use a previously verified
+            local Pro result for up to seven days after the last successful Play check.
+            After that period, future playback uses Free playback behavior until a
+            successful Play check confirms Pro again. The app does not grant Pro
+            automatically because someone is using a beta build. Going offline or
+            losing Pro does not delete saved sounds or other local content.
+          </p>
+          <p>
+            Pro ownership is associated with the eligible Google Play account. Manual
+            ZIP backups do not include or transfer that ownership. After reinstalling,
+            use the app's restore option while signed in to the eligible account. Google
+            handles payment details; Stimmyz does not receive your full payment card
+            information. For Play purchase help, use
+            <a href="https://support.google.com/googleplay/answer/2479637">Google Play's purchase support</a>.
+          </p>
         </section>
         <section aria-labelledby="analytics">
-          <h2 id="analytics">4. Analytics in this beta</h2>
+          <h2 id="analytics">4. Usage analytics</h2>
           <p>
-            The Android beta covered by this policy has <strong>usage analytics disabled</strong>.
-            No sound-creation, playback, board-use, or error analytics events are sent
-            by Stimmyz in this build. The onboarding privacy screen explains this and
-            does not activate tracking. You do not need to agree to analytics to use
-            Stimmyz.
+            The new Free/Pro source candidate removes the PostHog SDK and app usage
+            event instrumentation. It has a welcome flow without an analytics consent
+            or age-question screen. The source change is not proof of the behavior of
+            every installed or distributed build; final dependency, native artifact,
+            active-track, and network checks remain open.
           </p>
           <p>
-            The app may include inactive PostHog library code for a potential future
-            opt-in beta. Its presence does not mean the current app sends analytics
-            events. If we introduce optional analytics later, we will first update this
-            notice, confirm the relevant privacy safeguards, and obtain any required
-            valid consent. We will not transmit recordings, audio content, artwork, or
-            sound names as product analytics.
+            This candidate does not add another app analytics provider. It does not
+            upload recordings, audio content, artwork, or sound names as app usage
+            analytics. Platform services such as Google Play may process information
+            under their own terms.
           </p>
           <p>
-            Earlier limited development/test versions may have sent optional analytics
-            events when a tester opted in. Those historical records are separate from
-            this disabled beta release. If you used an earlier test build and wish to
-            ask about data previously sent, contact <a href="mailto:privacy@stimmyz.app">
-            privacy@stimmyz.app</a>. We will assess the request against the provider's
-            actual retention and deletion capabilities.
+            Earlier consented development/test builds may have sent optional analytics
+            events to PostHog. Removing the SDK from this candidate does not erase
+            historical events already sent. Their retention, access, and deletion
+            options are still under review. If you used an earlier test build and have
+            a question about data previously sent, contact
+            <a href="mailto:privacy@stimmyz.app">privacy@stimmyz.app</a>.
           </p>
         </section>
         <section aria-labelledby="storage">
           <h2 id="storage">5. Where content is stored and how it can be shared</h2>
           <p>
             Saved clips, imported copies, artwork, boards, and preferences are kept in
-            app storage on your Android device. The analytics-disabled build does not
+            app storage on your Android device. The source candidate does not
             upload them to a Stimmyz-operated media server. We use Android app isolation
             and system permission controls, but no device or application can be
             guaranteed completely secure.
@@ -171,8 +203,10 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
           <p>
             Stimmyz supports <strong>manual ZIP export and restore</strong>. A ZIP
             export can include saved sounds, referenced artwork, boards, and
-            preferences. The app's first-run completion state, analytics consent state,
-            and analytics identifiers are not included. Protect exported ZIP files
+            preferences. The app's first-run completion state, Google Play purchase
+            ownership, purchase tokens, the local entitlement cache, and its
+            verification timestamp are not included. A restored ZIP does not restore
+            Pro ownership. Protect exported ZIP files
             because anyone with access to them may be able to access their contents.
           </p>
         </section>
@@ -186,7 +220,8 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
             user-operated backup behaves.
           </p>
           <p>
-            Your app-owned clips, artwork, boards, and settings remain locally until you
+            Your app-owned clips, artwork, boards, playback settings, and local Pro
+            entitlement cache remain on the device until you
             delete the relevant content, clear the app's data, or uninstall it, subject
             to device behavior. <strong>Removing a sound from a board does not
             necessarily delete the sound from your Library.</strong> Deleting a sound
@@ -196,8 +231,9 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
           </p>
           <p>
             If you delete the app or clear its data, we generally cannot restore locally
-            stored sounds or recover them from a Stimmyz cloud account, because no such
-            account exists.
+            stored sounds or cached entitlement data from a Stimmyz cloud account,
+            because no such account exists. You can restore eligible Pro ownership
+            through Google Play using the same eligible Google account.
           </p>
         </section>
         <section aria-labelledby="website">
@@ -250,8 +286,8 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
             legal obligations.
           </p>
           <p>
-            Third-party providers such as Vercel, Cloudflare, Google, and (in any future
-            analytics-enabled release) PostHog may process information under their
+            Third-party providers such as Vercel, Cloudflare, Google, and Google Play
+            Billing may process information under their
             applicable service arrangements. Some processing may occur outside the
             European Economic Area. When an international transfer of personal data
             requires safeguards under applicable law, we are responsible for using an
@@ -268,13 +304,14 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
             generally rely on our legitimate interests in operating, protecting, and
             supporting Stimmyz (GDPR Article 6(1)(f)), balanced against your rights.
             Where a legal duty applies, we may process data to meet that duty (Article
-            6(1)(c)). Any future optional analytics that rely on consent will not be
-            enabled without the required consent and disclosures.
+            6(1)(c)). Google Play processes purchase and payment information under its
+            own terms. Local entitlement information supports the Pro features you
+            purchased.
           </p>
           <p>
             Audio and other content stored and processed only on your device are not
-            uploaded to us by the current app. Granting an Android permission is not, by
-            itself, consent to unrelated off-device analytics.
+            uploaded to us by the source candidate. Granting an Android permission is
+            not, by itself, consent to unrelated off-device processing.
           </p>
         </section>
         <section aria-labelledby="rights">
@@ -304,11 +341,10 @@ import SiteLayout from "../../layouts/SiteLayout.astro";
         <section aria-labelledby="children">
           <h2 id="children">11. Age audience</h2>
           <p>
-            Stimmyz's intended beta audience is people aged <strong>16 and older</strong>.
-            The app does not require an account or collect a date of birth in this
-            build. Its intended audience is not a claim that each user's age is
-            verified. Optional product analytics remain disabled for all users in this
-            release.
+            Stimmyz's intended Play audience is people aged <strong>16 and older</strong>.
+            This audience is declared separately in Google Play. The app does not ask
+            for an age or date of birth, and does not verify each user's age. Its
+            welcome flow has no analytics-consent question.
           </p>
           <p>
             If you believe a child has sent personal information to us through a support

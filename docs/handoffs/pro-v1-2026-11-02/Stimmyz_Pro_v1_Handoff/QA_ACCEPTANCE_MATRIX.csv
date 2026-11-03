@@ -1,0 +1,47 @@
+ID,Priority,Scenario,Expected result,How to verify,Status (Astra fills)
+BILL-01,P0,Play product lookup,Active one-time product loads localized Play price; no hardcoded EUR outside visual prototype,Play internal tester,PASS/FAIL/BLOCKED
+BILL-02,P0,New purchase approved,"Valid PURCHASED grants Pro, is acknowledged and persists across restart",Play test card,PASS/FAIL/BLOCKED
+BILL-03,P0,Purchase declined,"Pro remains locked, helpful error; sound playback continues",Play test card,PASS/FAIL/BLOCKED
+BILL-04,P0,Purchase cancelled,No entitlement; no repeated paywall; playback continues,Play test card,PASS/FAIL/BLOCKED
+BILL-05,P0,Purchase pending,"No Pro granted while pending, granted only when purchased and acknowledged",Play pending test cards,PASS/FAIL/BLOCKED
+BILL-06,P0,Item already owned,User gets Pro without duplicate purchase or support loop,Same Play tester account,PASS/FAIL/BLOCKED
+BILL-07,P0,Restore after reinstall,Same Google Play account restores without Stimmyz account,Play test device,PASS/FAIL/BLOCKED
+BILL-08,P0,Restore different account,Does not grant Pro to unrelated non-owner; no sound deletion,Two Play tester accounts,PASS/FAIL/BLOCKED
+BILL-09,P0,Duplicate purchase callback,Exactly-once entitlement semantics; idempotent ack,Mocks + Play evidence,PASS/FAIL/BLOCKED
+BILL-10,P0,App killed during purchase,"Re-query and recover on reopen, no phantom or missing ownership",Play test device,PASS/FAIL/BLOCKED
+BILL-11,P0,Billing disconnected,User can play/capture; graceful unavailable CTA/retry,Airplane/offline,PASS/FAIL/BLOCKED
+BILL-12,P0,Refund/revocation,"Eventually reconciles Pro to Free, content preserved",Play Console test/void,PASS/FAIL/BLOCKED
+BILL-13,P0,Offline Pro cache,Verified buyer retains expected offline benefits per owner-approved policy,Device no network,PASS/FAIL/BLOCKED
+BILL-14,P0,Unacknowledged purchase protection,Ack performed and observed; retries robust,Play test ledger,PASS/FAIL/BLOCKED
+LIMIT-01,P0,Pad 49 to 50,50th occupied pad can be created,Unit + real UI,PASS/FAIL/BLOCKED
+LIMIT-02,P0,Pad 50 to 51,51st new occupied pad blocked with meaningful dialog,Unit + real UI,PASS/FAIL/BLOCKED
+LIMIT-03,P0,Replace existing pad at 50,"Replacement and editing allowed, no Pro prompt",Unit + real UI,PASS/FAIL/BLOCKED
+LIMIT-04,P0,Library reused on pads,"Each occupied placement counts, same library record counts once",Unit,PASS/FAIL/BLOCKED
+LIMIT-05,P0,Save to library when pad full,Sound can be saved without adding a pad when library space remains,UI + unit,PASS/FAIL/BLOCKED
+LIMIT-06,P0,Three boards total,"Board #3 allowed, board #4 blocked, Main Stage counted",Unit + real UI,PASS/FAIL/BLOCKED
+LIMIT-07,P0,Board rename/migration,User-custom name and stable IDs preserved; Main Stage only default renamed,Upgrade fixture,PASS/FAIL/BLOCKED
+LIMIT-08,P0,Library 99 to 100,100th distinct save allowed,Unit,PASS/FAIL/BLOCKED
+LIMIT-09,P0,Library 100 to 101,New save blocked; usable manage option; no dropped unsaved recording,Device scenario,PASS/FAIL/BLOCKED
+LIMIT-10,P0,Rename/trim existing at 100,No new quota usage or modal,Unit,PASS/FAIL/BLOCKED
+LIMIT-11,P0,Concurrent additions,Cannot create beyond caps via fast taps or racing commits,Concurrency test,PASS/FAIL/BLOCKED
+LIMIT-12,P0,Over-quota manual ZIP import,Transactional restore preserves all data; later net-new creation blocked,Synthetic over-limit ZIP,PASS/FAIL/BLOCKED
+LIMIT-13,P0,Pro refund with overlimit data,"Play existing sounds, manage/edit, export; no deletion",Fixture + simulated revoke,PASS/FAIL/BLOCKED
+LIMIT-14,P0,Pro preference retention,Stored volume/loops survive lost entitlement and reactivate on Pro return,Unit + device,PASS/FAIL/BLOCKED
+LIMIT-15,P0,Offline free launch,App works normally with no billing services,Flight mode device,PASS/FAIL/BLOCKED
+UI-01,P0,Sound taps immediate,No modal/lock/network or purchase UI during existing pad tapping,Physical device video,PASS/FAIL/BLOCKED
+UI-02,P1,Pro overview visual fidelity,"App icon, price, four benefits, no no-ads premium claim",Screen comparison,PASS/FAIL/BLOCKED
+UI-03,P0,Limit dialogs dismissible,"Back, close, secondary alternative; not stuck or repeatedly prompted",Physical UI test,PASS/FAIL/BLOCKED
+UI-04,P0,Library manage route,Manage my library navigates to real Library management,Physical UI test,PASS/FAIL/BLOCKED
+UI-05,P0,Per-sound controls gating,"Free locked, Pro editable; master volume free",Physical UI test,PASS/FAIL/BLOCKED
+UI-06,P1,Nine themes,All nine palettes and contrast/safe area work,Screenshot set,PASS/FAIL/BLOCKED
+UI-07,P1,Accessibility,"TalkBack, dynamic text, large font, tap targets, modal focus",Physical device,PASS/FAIL/BLOCKED
+PRIV-01,P0,No analytics requests,PostHog removed and zero analytics hosts reached from signed candidate,Network capture,PASS/FAIL/BLOCKED
+PRIV-02,P0,No ads,No advertising SDK/UI/ad calls and no Pro ad-free claim,Manifest scan + runtime,PASS/FAIL/BLOCKED
+PRIV-03,P0,Welcome-only onboarding,Old privacy/age-consent UI absent; previous completions migrated,Upgrade fixture,PASS/FAIL/BLOCKED
+PRIV-04,P0,Updated policy consistency,"Public privacy page, Play declarations and release match actual provider flows",Owner/legal review,PASS/FAIL/BLOCKED
+REG-01,P0,Three sources unaffected,"Device audio, mic, file import, trim/save all usable on Free and Pro",Physical device,PASS/FAIL/BLOCKED
+REG-02,P0,Offline playback and protected hold,Audio plays instantly with no billing/network block,Physical device,PASS/FAIL/BLOCKED
+REG-03,P0,ZIP export remains free,Free tier exports all local data without quota block,Device test,PASS/FAIL/BLOCKED
+REG-04,P0,License and FFmpeg compliance,No notice regression; source/license obligations addressed,Audit,PASS/FAIL/BLOCKED
+REL-01,P0,App bundle rebuilt and signed,"Current versionCode, source commit, hash and signing approval documented",Release evidence,PASS/FAIL/BLOCKED
+REL-02,P0,Billing-native build security,"PBL supported, merged manifest correct, native 16 KB compliance checked",Gradle/bundle inspection,PASS/FAIL/BLOCKED

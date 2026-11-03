@@ -7,6 +7,7 @@ allprojects {
   configurations.configureEach {
     resolutionStrategy.force 'commons-io:commons-io:2.22.0'
     resolutionStrategy.force 'com.google.code.gson:gson:2.14.0'
+    resolutionStrategy.force 'com.google.guava:guava:33.7.2-android'
   }
 }
 // END Soundboard Play dependency security pins`;

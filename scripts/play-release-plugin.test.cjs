@@ -155,7 +155,7 @@ test('Play release plugin removes only the release debug-signing fallback and fa
   assert.throws(() => config.mods.android.gradleAction({ modResults: { contents: 'android {\ncompileSdk 36\ndefaultConfig {\nminSdkVersion 24\ntargetSdkVersion 36\n}\n}\nrelease {}' } }), /refusing a Play build/);
 });
 
-test('Play release plugin forces the reviewed Commons IO and Gson versions in its generated Android project', () => {
+test('Play release plugin forces the reviewed Commons IO, Gson, and Guava Android versions in its generated Android project', () => {
   const plugin = loadWithPlayRelease();
   const config = plugin({ name: 'Play' });
   const action = config.mods.android.projectGradleAction;
@@ -163,9 +163,11 @@ test('Play release plugin forces the reviewed Commons IO and Gson versions in it
   const result = action(original);
   assert.match(result.modResults.contents, /resolutionStrategy\.force 'commons-io:commons-io:2\.22\.0'/);
   assert.match(result.modResults.contents, /resolutionStrategy\.force 'com\.google\.code\.gson:gson:2\.14\.0'/);
+  assert.match(result.modResults.contents, /resolutionStrategy\.force 'com\.google\.guava:guava:33\.7\.2-android'/);
   assert.equal((result.modResults.contents.match(/BEGIN Soundboard Play dependency security pins/g) ?? []).length, 1);
   assert.equal(action(result).modResults.contents, result.modResults.contents);
   assert.throws(() => action({ modResults: { contents: `${result.modResults.contents.replace("2.22.0", "2.6")}` } }), /security pins drifted/);
+  assert.throws(() => action({ modResults: { contents: `${result.modResults.contents.replace("33.7.2-android", "33.3.1-android")}` } }), /security pins drifted/);
   assert.throws(() => action({ modResults: { contents: `${result.modResults.contents}\n${result.modResults.contents}` } }), /duplicated or incomplete/);
 });
 

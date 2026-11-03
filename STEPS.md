@@ -1,5 +1,15 @@
 # Soundboard — Steps
 
+**Stimmyz Pro v1.0 handoff (2026-11-02):** see the
+[filled implementation report](docs/production/pro-v1-2026-11-02/ASTRA_IMPLEMENTATION_REPORT_FILLED.md),
+[remaining-work tracker](docs/production/pro-v1-2026-11-02/REMAINING_WORK_TRACKER_FILLED.csv)
+and [acceptance matrix](docs/production/pro-v1-2026-11-02/QA_ACCEPTANCE_MATRIX_FILLED.csv).
+These records distinguish verified local implementation from blocked Play
+purchases, signing/distribution and launch approval. The new no-analytics,
+welcome-only Free/Pro direction supersedes the historical analytics entries
+below. No commit, push, owner-key signing, Play submission or publication is
+authorized by this source work.
+
 **Play first-run onboarding (2026-10-30):** [implementation record](docs/play-first-run-onboarding-2026-10-30.md).
 Welcome leads to explicit Share usage analytics / Continue without analytics
 choices. Both enter the app; completion is stored independently. Device analytics
@@ -588,11 +598,18 @@ SHA-256 are recorded in the [clean-rebuild QA record](docs/play-clean-rebuild-20
   See the [current QA record](docs/play-board-navigation-2026-10-21.md) for
   implementation evidence and remaining process-death/device checks.
   A user-requested saved-clip transfer slice now adds old-app Library export
-  and Play Library import through a shared Android folder. It preserves audio
-  bytes/names, skips existing IDs and leaves source clips and boards intact.
-  This does not close full board backup/export/import or process-death recovery.
-  Both updates are installed on the connected SM-S928B. Its four old Library
-  clips were copied successfully into Play (5 existing + 4 imported = 9), with
+  and Play Library import through a shared Android folder. New v2 exports
+  preserve audio bytes/names, occupied pad placements, visual order and board
+  settings; existing IDs are skipped and source clips/boards stay intact. The
+  old app contributes its unnamed, fixed four-column scrolling board, imported
+  into Stimmyz as **Soundboard**. Bundled/remote defaults and artwork are
+  excluded; older folders must be re-exported to carry placements. The v2
+  source changes pass 11 focused transfer tests and strict TypeScript, but have
+  not been built or device-verified. This does not close full board
+  backup/export/import or process-death recovery.
+  Historical v1 clip-only updates were installed on the connected SM-S928B.
+  Its four old Library clips were copied successfully into Play
+  (5 existing + 4 imported = 9), with
   restart persistence and native playback activity verified; originals remain.
   See the [transfer guide](docs/soundbite-transfer.md) for current verification.
 

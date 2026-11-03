@@ -43,7 +43,7 @@ function readStoredZipJson(archive, targetName) {
 const fsStub = `
 const s=globalThis.__backupStore; const join=(a,b)=>String(a).replace(/\\/+$/,'')+'/'+String(b).replace(/^\\//,'');
 export const Paths={document:{uri:'file:///documents'},cache:{uri:'file:///cache'}}; export const FileMode={ReadOnly:'r',WriteOnly:'w'};
-export class File { constructor(...parts){this.uri=parts.map(x=>x?.uri??x).reduce((a,b)=>a===undefined?String(b):join(a,b),undefined)} get name(){return this.uri.split('/').pop()} get exists(){return s.files.has(this.uri)} get size(){return s.files.get(this.uri)?.length??null} create(){if(this.exists)throw Error('exists');s.files.set(this.uri,new Uint8Array())} delete(){s.files.delete(this.uri)} text(){return Promise.resolve(new TextDecoder().decode(s.files.get(this.uri)))} write(text){s.files.set(this.uri,new TextEncoder().encode(text))} async copy(destination,options){if(!this.exists)throw Error('missing source');const uri=destination instanceof Directory?join(destination.uri,this.name):destination.uri;if(s.files.has(uri)&&!options?.overwrite)throw Error('exists');const bytes=s.files.get(this.uri);if(s.failCopy){s.files.set(uri,bytes.slice(0,Math.max(1,Math.floor(bytes.length/2))));throw Error('copy failed')}s.files.set(uri,bytes.slice())} open(mode){const uri=this.uri;if(mode==='w'&&!this.exists)this.create();let pos=0;let closed=false;return{readBytes(n){if(closed)throw Error('closed');const b=s.files.get(uri);const out=b.slice(pos,Math.min(b.length,pos+n));pos+=out.length;return out},writeBytes(chunk){if(closed)throw Error('closed');if(s.failWrite)throw Error('disk full');const before=s.files.get(uri)??new Uint8Array();const out=new Uint8Array(before.length+chunk.length);out.set(before);out.set(chunk,before.length);s.files.set(uri,out)},close(){closed=true}}} }
+export class File { constructor(...parts){this.uri=parts.map(x=>x?.uri??x).reduce((a,b)=>a===undefined?String(b):join(a,b),undefined)} get name(){return this.uri.split('/').pop()} get exists(){return s.files.has(this.uri)} get size(){return s.files.get(this.uri)?.length??null} create(){if(this.exists)throw Error('exists');s.files.set(this.uri,new Uint8Array())} delete(){s.files.delete(this.uri)} text(){return Promise.resolve(new TextDecoder().decode(s.files.get(this.uri)))} write(text){s.files.set(this.uri,new TextEncoder().encode(text))} async copy(destination,options){if(!this.exists)throw Error('missing source');const uri=destination instanceof Directory?join(destination.uri,this.name):destination.uri;if(s.files.has(uri)&&!options?.overwrite)throw Error('exists');const bytes=s.files.get(this.uri);if(s.failCopy){s.files.set(uri,bytes.slice(0,Math.max(1,Math.floor(bytes.length/2))));throw Error('copy failed')}s.files.set(uri,bytes.slice())} open(mode){const uri=this.uri;if(mode==='w'&&!this.exists)this.create();let pos=0;let closed=false;return{readBytes(n){if(closed)throw Error('closed');const b=s.files.get(uri);const out=b.slice(pos,Math.min(b.length,pos+n));pos+=out.length;return out},writeBytes(chunk){if(closed)throw Error('closed');if(s.failWrite)throw Error('disk full');const before=s.files.get(uri)??new Uint8Array();const out=new Uint8Array(before.length+chunk.length);out.set(before);out.set(chunk,before.length);s.files.set(uri,out);if(uri.startsWith('file:///documents/play-library/')&&s.onCopyChunk){const mutate=s.onCopyChunk;s.onCopyChunk=null;mutate()}},close(){closed=true}}} }
 export class Directory { constructor(...parts){this.uri=parts.map(x=>x?.uri??x).reduce((a,b)=>a===undefined?String(b):join(a,b),undefined)} get name(){return this.uri.split('/').pop()} get exists(){return s.dirs.has(this.uri)} create(){s.dirs.add(this.uri)} delete(){for(const k of s.files.keys())if(k.startsWith(this.uri+'/'))s.files.delete(k);for(const k of [...s.dirs])if(k===this.uri||k.startsWith(this.uri+'/'))s.dirs.delete(k)} list(){const p=this.uri+'/';const rows=[];for(const k of s.files.keys())if(k.startsWith(p)&&!k.slice(p.length).includes('/'))rows.push(new File(k));return rows} createFile(name){const f=new File(this,name);if(f.exists)throw Error('exists');f.create();return f} static async pickDirectoryAsync(){if(s.pickerError)throw s.pickerError;return s.pickerDirectory} }
 `;
 const pickerStub = `export async function getDocumentAsync(){const s=globalThis.__backupStore;if(s.pickerPromise)return s.pickerPromise;return {canceled:false,assets:[{uri:s.pickedUri}]}}`;
@@ -52,9 +52,9 @@ const boardsStub = `const s=globalThis.__backupStore;export function loadBoards(
 const presentationStub = `const s=globalThis.__backupStore;export function loadClipPresentations(){return s.presentations}export function parsePresentations(v){return v}export function setClipPresentation(id,v){s.presentations[id]=v}export function removeClipPresentation(id){delete s.presentations[id]}`;
 const playbackStub = `const s=globalThis.__backupStore;export function loadClipPlaybackPreferences(){return s.playback}export function parseClipPlaybackPreferences(v){return v.clips}export function setClipPlaybackPreference(id,v){s.playback[id]=v}export function removeClipPlaybackPreference(id){delete s.playback[id]}`;
 const preferencesStub = `const s=globalThis.__backupStore;export function loadPlayPreferences(){return s.preferences}export function parsePlayPreferences(v){return v}export function savePlayPreferences(v){s.preferences={...s.preferences,...v};return s.preferences}`;
-const libraryStub = `const s=globalThis.__backupStore;export function loadLocalClips(){return s.clips.map(c=>({...c,uri:'file:///documents/play-library/'+c.id+'.'+c.extension,missing:false}))}export function prepareImportedClips(entries){const ids=new Set(s.clips.map(c=>c.id));const additions=entries.filter(c=>!ids.has(c.id));return{entries:additions,skipped:entries.length-additions.length}}export function commitImportedClips(p){s.clips.push(...p.entries);return{imported:p.entries,skipped:p.skipped}}`;
+const libraryStub = `const s=globalThis.__backupStore;export function loadLocalClips(){return s.clips.map(c=>({...c,uri:'file:///documents/play-library/'+c.id+'.'+c.extension,missing:false}))}function prepare(entries,enforceQuota){const ids=new Set(s.clips.map(c=>c.id));const additions=entries.filter(c=>!ids.has(c.id));if(enforceQuota&&s.entitlement?.tier!=='pro'&&s.clips.length+additions.length>100){const e=Error('Free librarySounds limit is 100.');e.name='QuotaExceededError';e.kind='librarySounds';throw e}return{entries:additions,skipped:entries.length-additions.length}}export function prepareImportedClips(entries){return prepare(entries,true)}export function prepareRestoredClips(entries){return prepare(entries,false)}export function commitImportedClips(p){s.clips.push(...p.entries);return{imported:p.entries,skipped:p.skipped}}`;
 const snapshotStub = `import{Directory,Paths}from'EXPO';const s=globalThis.__backupStore;export const PLAY_LIBRARY_DIRECTORY=new Directory(Paths.document,'play-library');function replay(){if(!s.pending)return;for(const [i,c] of s.pending.entries()){if(s.failTransactionAt===i)throw Error('snapshot write interrupted');if(c.name==='boards.json')s.boards=c.value;else if(c.name==='presentation.json')s.presentations=c.value.clips;else if(c.name==='clip-playback.json')s.playback=c.value.clips;else if(c.name==='preferences.json')s.preferences=c.value;else if(c.name==='catalog.json')s.clips=c.value.clips}s.pending=null}s.recover=replay;export function recoverSnapshotTransaction(){replay()}export function hasPendingSnapshotTransaction(){return !!s.pending}export function writeSnapshotTransaction(changes){s.pending=changes.map(c=>({name:c.name,value:c.parse(c.value)}));replay()}`;
-const validationStub = `export function parsePlayBackupManifest(v){if(v.format!=='stimmyz-play-backup'||v.version!==1)throw Error('unsupported backup');if(v.files.some(x=>x.crc32<0))throw Error('invalid crc');return v}export function mergePlayBackup(a,b){const ids=new Set(a.clips.map(c=>c.id));const imported=b.clips.filter(c=>!ids.has(c.id));return{clips:[...a.clips,...imported],boards:a.boards,presentations:{...b.presentations,...a.presentations},playback:{...b.playback,...a.playback},preferences:b.preferences,importedClipIds:imported.map(c=>c.id)}}export const MAX_BACKUP_MANIFEST_BYTES=8388608,MAX_BACKUP_FILE_BYTES=33554432,MAX_BACKUP_ARTWORK_BYTES=1048576,MAX_BACKUP_BYTES=536870912,MAX_BACKUP_FILES=2001`;
+const validationStub = `export function parsePlayBackupManifest(v){if(v.format!=='stimmyz-play-backup'||v.version!==1)throw Error('unsupported backup');if(v.files.some(x=>x.crc32<0))throw Error('invalid crc');return v}export function mergePlayBackup(a,b){const ids=new Set(a.clips.map(c=>c.id));const imported=b.clips.filter(c=>!ids.has(c.id));return{clips:[...a.clips,...imported],boards:globalThis.__backupStore.mergedBoards??a.boards,presentations:{...b.presentations,...a.presentations},playback:{...b.playback,...a.playback},preferences:b.preferences,importedClipIds:imported.map(c=>c.id)}}export const MAX_BACKUP_MANIFEST_BYTES=8388608,MAX_BACKUP_FILE_BYTES=33554432,MAX_BACKUP_ARTWORK_BYTES=1048576,MAX_BACKUP_BYTES=536870912,MAX_BACKUP_FILES=2001`;
 
 async function makeBackupModule(t) {
   const temp = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '.', 'play-backup-'));
@@ -62,7 +62,7 @@ async function makeBackupModule(t) {
   const state = globalThis.__backupStore = {
     files: new Map(), dirs: new Set(['file:///documents', 'file:///cache']),
     pickerDirectory: null, pickerError: null, legacyPickerResult: { granted: false }, legacyPickerError: null, pickedUri: null, pickerPromise: null, clips: [], boards: { version: 1, activeBoardId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', boards: [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Main', pads: [], grid: '4x4', navigation: 'pages', allowOverlap: false }] },
-    presentations: {}, playback: {}, preferences: { ...appSettings }, failWrite: false, failCopy: false, failBoards: false, failTransactionAt: null, pending: null,
+    presentations: {}, playback: {}, preferences: { ...appSettings }, mergedBoards: null, failWrite: false, failCopy: false, failBoards: false, failTransactionAt: null, pending: null, onCopyChunk: null,
   };
   const fsPath = join(temp, 'fs.mjs'); await writeFile(fsPath, fsStub);
   const fsUrl = pathToFileURL(fsPath).href;
@@ -115,6 +115,73 @@ test('stored ZIP backup streams a round trip and restores media, board metadata,
   assert.deepEqual([...state.files.get(`file:///documents/play-library/${clipId}.wav`)], [...sourceBytes]);
   assert.deepEqual(state.clips, [clip]);
   assert.deepEqual(state.preferences, appSettings);
+});
+
+test('ZIP roundtrip preserves over-quota Free data without exporting purchase ownership', async (t) => {
+  const { state, api, Directory } = await makeBackupModule(t);
+  state.pickerDirectory = new Directory('file:///export'); state.pickerDirectory.create();
+  const clips = Array.from({ length: 101 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    title: `Sound ${index + 1}`, durationMs: 1200, createdAt: '2026-10-17T00:00:00.000Z', extension: 'wav',
+  }));
+  const boardId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const makeBoard = (id, name, pads) => ({ id, name, pads, pageIndex: 0, grid: '4x4', navigation: 'pages', scrollbarSide: 'right', allowOverlap: false });
+  const boards = [boardId, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'].map((id, index) => {
+    const count = index < 3 ? 16 : 3;
+    const pads = Array.from({ length: count }, (_, padIndex) => ({
+      id: `11111111-1111-4111-8111-${String(index * 100 + padIndex + 1).padStart(12, '0')}`,
+      clipId: index * 16 + padIndex < 51 ? clips[(index * 16 + padIndex) % clips.length].id : null,
+    }));
+    return makeBoard(id, index === 0 ? 'Main Stage' : `Board ${index + 1}`, pads);
+  });
+  state.clips = clips;
+  state.boards = { version: 1, activeBoardId: boards[0].id, boards };
+  state.playback = { [clips[0].id]: { gain: 1.5, repeat: 'loop' } };
+  state.purchaseToken = 'private-test-token';
+  state.entitlement = { tier: 'pro', verifiedAt: 123 };
+  for (const entry of clips) state.files.set(`file:///documents/play-library/${entry.id}.wav`, wavFixture());
+
+  const exported = await api.exportPlayBackup();
+  const manifest = readStoredZipJson(state.files.get(exported.folderUri), 'play-backup.json');
+  assert.equal(manifest.clips.length, 101);
+  assert.equal(manifest.boards.boards.reduce((sum, board) => sum + board.pads.filter(({ clipId }) => clipId !== null).length, 0), 51);
+  assert.equal(manifest.boards.boards.length, 4);
+  assert.equal(JSON.stringify(manifest).includes('private-test-token'), false);
+  assert.equal(JSON.stringify(manifest).includes('entitlement'), false);
+
+  state.clips = [];
+  state.boards = { version: 1, activeBoardId: boardId, boards: [makeBoard(boardId, 'Main Stage', [])] };
+  state.mergedBoards = manifest.boards;
+  state.playback = {};
+  state.entitlement = { tier: 'free', verifiedAt: null };
+  for (const entry of clips) state.files.delete(`file:///documents/play-library/${entry.id}.wav`);
+  state.pickedUri = exported.folderUri;
+  const restored = await api.importPlayBackup();
+  assert.equal(restored.imported, 101);
+  assert.equal(state.clips.length, 101);
+  assert.deepEqual(state.clips.map(({ id }) => id), clips.map(({ id }) => id));
+  assert.equal(state.boards.boards.length, 4);
+  assert.equal(state.boards.boards.reduce((sum, board) => sum + board.pads.filter(({ clipId }) => clipId !== null).length, 0), 51);
+  assert.deepEqual(state.playback[clips[0].id], { gain: 1.5, repeat: 'loop' });
+});
+
+test('restore board count reports added IDs even when duplicate Main boards were collapsed', async (t) => {
+  const { state, api } = await makeBackupModule(t);
+  const canonicalId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const duplicateId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const importedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const makeBoard = (id, name) => ({ id, name, pads: [], pageIndex: 0, grid: '4x4', navigation: 'pages', scrollbarSide: 'right', allowOverlap: false });
+  state.boards = { version: 1, activeBoardId: duplicateId, boards: [makeBoard(canonicalId, 'Main'), makeBoard(duplicateId, ' main ')] };
+  state.mergedBoards = { version: 1, activeBoardId: canonicalId, boards: [makeBoard(canonicalId, 'Main'), makeBoard(importedId, 'Travel')] };
+  const manifest = {
+    format: 'stimmyz-play-backup', version: 1, clips: [], boards: state.mergedBoards,
+    presentations: {}, playback: {}, preferences: appSettings, files: [],
+  };
+  const archive = storedZip([{ name: 'play-backup.json', data: new TextEncoder().encode(JSON.stringify(manifest)) }]);
+  state.files.set('file:///cache/main-merge.zip', archive);
+  state.pickedUri = 'file:///cache/main-merge.zip';
+  const restored = await api.importPlayBackup();
+  assert.equal(restored.boardsAdded, 1);
 });
 
 test('backup export records deterministic fallback colors for legacy clips', async (t) => {
@@ -241,6 +308,27 @@ test('interrupted metadata restore retains copied media for durable journal reco
   state.recover();
   assert.deepEqual(state.clips, [clip]);
   assert.equal(state.files.has(`file:///documents/play-library/${clipId}.wav`), true);
+});
+
+test('backup restore aborts and removes copied media when preferences change during copy', async (t) => {
+  const { state, api, Directory } = await makeBackupModule(t);
+  state.pickerDirectory = new Directory('file:///export'); state.pickerDirectory.create();
+  state.files.set(`file:///documents/play-library/${clipId}.wav`, wavFixture());
+  state.clips = [clip];
+  const exported = await api.exportPlayBackup();
+
+  state.pickedUri = exported.folderUri;
+  state.clips = [];
+  state.files.delete(`file:///documents/play-library/${clipId}.wav`);
+  state.onCopyChunk = () => { state.preferences = { ...state.preferences, appearance: 'Grape' }; };
+  const failure = await api.importPlayBackup().then(() => null, (error) => error);
+  assert.equal(state.onCopyChunk, null, 'the concurrent save was injected during media copy');
+  assert.match(failure?.message ?? '', /data changed while the backup was being restored.*retry/);
+
+  assert.deepEqual(state.clips, [], 'the backup catalog was not committed over the concurrent state');
+  assert.equal(state.preferences.appearance, 'Grape', 'the concurrent preference save remains intact');
+  assert.equal(state.pending, null, 'no restore transaction journal was committed');
+  assert.equal(state.files.has(`file:///documents/play-library/${clipId}.wav`), false, 'the copied orphan audio is cleaned up');
 });
 
 test('export rejects malformed audio and oversized artwork before creating an archive', async (t) => {

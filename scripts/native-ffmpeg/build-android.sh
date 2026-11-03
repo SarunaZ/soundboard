@@ -9,30 +9,37 @@ NDK_VERSION=27.1.12297006
 API=24
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-usage() { echo 'Usage: build-android.sh --output-root DIR [--install-root JNI_LIBS_DIR] [--abis arm64-v8a,x86_64[,armeabi-v7a,x86]]'; }
-OUT= INSTALL_ROOT= ABIS=arm64-v8a,x86_64
+usage() { echo 'Usage: build-android.sh --output-root DIR [--install-root JNI_LIBS_DIR] [--abis arm64-v8a,x86_64[,armeabi-v7a,x86]] [--verify-source-only]'; }
+OUT= INSTALL_ROOT= ABIS=arm64-v8a,x86_64 VERIFY_SOURCE_ONLY=false
 while (($#)); do
   case "$1" in
     --output-root) OUT=${2:?missing output root}; shift 2 ;;
     --install-root) INSTALL_ROOT=${2:?missing install root}; shift 2 ;;
     --abis) ABIS=${2:?missing ABI list}; shift 2 ;;
+    --verify-source-only) VERIFY_SOURCE_ONLY=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 [[ -n "$OUT" ]] || { usage >&2; exit 2; }
 for tool in curl sha256sum gpg xz make tar; do command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 2; }; done
-[[ -n "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_NDK_HOME" ]] || { echo 'ANDROID_NDK_HOME must point to the installed Android NDK.' >&2; exit 2; }
-[[ "$(basename "$ANDROID_NDK_HOME")" == "$NDK_VERSION" ]] || { echo "Expected NDK $NDK_VERSION, got $ANDROID_NDK_HOME" >&2; exit 2; }
 OUT=$(mkdir -p "$OUT" && cd "$OUT" && pwd)
 WORK="${TMPDIR:-/tmp}/soundboard-ffmpeg-${VERSION}-$$"; mkdir -p "$WORK/src" "$WORK/build" "$OUT/jniLibs"
 IFS=, read -r -a ABI_LIST <<< "$ABIS"
 for abi in "${ABI_LIST[@]}"; do case "$abi" in arm64-v8a|x86_64|armeabi-v7a|x86) ;; *) echo "Unsupported Android ABI: $abi" >&2; exit 2 ;; esac; done
-if [[ ! -f "$WORK/src/$TARBALL" ]]; then curl --fail --location --retry 3 "$URL" -o "$WORK/src/$TARBALL"; fi
+if [[ -n "${FFMPEG_SOURCE_CACHE:-}" ]]; then
+  [[ -d "$FFMPEG_SOURCE_CACHE" ]] || { echo 'FFMPEG_SOURCE_CACHE must name a directory containing verified FFmpeg source evidence.' >&2; exit 2; }
+  for evidence in "$TARBALL" "$TARBALL.asc" ffmpeg-devel.asc; do
+    [[ -f "$FFMPEG_SOURCE_CACHE/$evidence" && ! -L "$FFMPEG_SOURCE_CACHE/$evidence" ]] || { echo "FFmpeg source cache is missing a regular $evidence file." >&2; exit 2; }
+    cp "$FFMPEG_SOURCE_CACHE/$evidence" "$WORK/src/$evidence"
+  done
+else
+  curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 "$URL" -o "$WORK/src/$TARBALL"
+  curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 "${URL}.asc" -o "$WORK/src/${TARBALL}.asc"
+  curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 https://ffmpeg.org/ffmpeg-devel.asc -o "$WORK/src/ffmpeg-devel.asc"
+fi
 printf '%s  %s\n' "$SOURCE_SHA256" "$WORK/src/$TARBALL" | sha256sum --check --status || { echo "FFmpeg source SHA-256 mismatch for $TARBALL" >&2; exit 1; }
-curl --fail --location --retry 3 "${URL}.asc" -o "$WORK/src/${TARBALL}.asc"
 GNUPGHOME="$WORK/gnupg"; export GNUPGHOME; mkdir -m 700 -p "$GNUPGHOME"
-curl --fail --location --retry 3 https://ffmpeg.org/ffmpeg-devel.asc -o "$WORK/src/ffmpeg-devel.asc"
 gpg --batch --import "$WORK/src/ffmpeg-devel.asc" >/dev/null 2>&1
 gpg --batch --status-fd 1 --verify "$WORK/src/${TARBALL}.asc" "$WORK/src/$TARBALL" > "$WORK/signature-status.txt" 2> "$WORK/signature.log"
 grep -F "VALIDSIG $SIGNING_FINGERPRINT" "$WORK/signature-status.txt" >/dev/null || { echo 'FFmpeg signature did not match pinned release key.' >&2; exit 1; }
@@ -40,6 +47,12 @@ SOURCE_DIR="$WORK/source-base/ffmpeg-$VERSION"
 mkdir -p "$WORK/source-base"
 tar -xJf "$WORK/src/$TARBALL" -C "$WORK/source-base"
 [[ -f "$SOURCE_DIR/RELEASE" && "$(tr -d '\r\n' < "$SOURCE_DIR/RELEASE")" == "$VERSION" ]] || { echo 'Extracted FFmpeg RELEASE marker mismatch.' >&2; exit 1; }
+if [[ "$VERIFY_SOURCE_ONLY" == true ]]; then
+  echo "FFmpeg $VERSION source hash and signer verified; no native compilation was performed."
+  exit 0
+fi
+[[ -n "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_NDK_HOME" ]] || { echo 'ANDROID_NDK_HOME must point to the installed Android NDK.' >&2; exit 2; }
+[[ "$(basename "$ANDROID_NDK_HOME")" == "$NDK_VERSION" ]] || { echo "Expected NDK $NDK_VERSION, got $ANDROID_NDK_HOME" >&2; exit 2; }
 NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 [[ -x "$NDK_BIN/clang" && -x "$NDK_BIN/llvm-ar" ]] || { echo 'NDK Linux LLVM toolchain unavailable.' >&2; exit 2; }
 HOST_CC=${HOST_CC:-clang}; command -v "$HOST_CC" >/dev/null || { echo "Host compiler $HOST_CC unavailable." >&2; exit 2; }

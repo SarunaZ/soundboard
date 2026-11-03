@@ -9,7 +9,10 @@ export { mergePlayBackup } from './backupMerge.ts';
 
 export const PLAY_BACKUP_FORMAT = 'stimmyz-play-backup';
 export const PLAY_BACKUP_VERSION = 1;
-export const MAX_BACKUP_FILES = 2_001;
+// Technical archive guards bound hostile manifests and per-entry work; these
+// are intentionally far above the former 1,000-item product ceiling.
+export const MAX_BACKUP_CLIPS = 100_000;
+export const MAX_BACKUP_FILES = 200_001;
 export const MAX_BACKUP_FILE_BYTES = 32 * 1024 * 1024;
 export const MAX_BACKUP_ARTWORK_BYTES = 1024 * 1024;
 export const MAX_BACKUP_BYTES = 512 * 1024 * 1024;
@@ -35,7 +38,7 @@ export function parsePlayBackupManifest(value: unknown): PlayBackupManifest {
   if (raw.format !== PLAY_BACKUP_FORMAT || raw.version !== PLAY_BACKUP_VERSION || !Array.isArray(raw.clips) || !Array.isArray(raw.files)) {
     throw new Error('The selected folder does not contain a supported Play backup.');
   }
-  if (raw.clips.length > 1_000 || raw.files.length > MAX_BACKUP_FILES) throw new Error('This backup contains too many files.');
+  if (raw.clips.length > MAX_BACKUP_CLIPS || raw.files.length > MAX_BACKUP_FILES) throw new Error('This backup contains too many files.');
   const clips = parseClipCatalog({ version: 1, clips: raw.clips }).clips;
   const boards = parseBoardCollection(raw.boards);
   const presentations = parsePresentations({ version: 1, clips: raw.presentations ?? {} }).clips;

@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const EXPECTED = Object.freeze({
   'commons-io:commons-io': '2.22.0',
   'com.google.code.gson:gson': '2.14.0',
+  'com.google.guava:guava': '33.7.2-android',
+  'com.android.billingclient:billing': '9.1.0',
 });
 
 function selectedVersionsFromReport(report, expected = EXPECTED) {
@@ -41,7 +43,7 @@ if (require.main === module) {
   try {
     const report = fs.readFileSync(reportPath, 'utf8');
     assertSelectedVersions(report);
-    console.log('Play Gradle security dependency versions verified: Commons IO 2.22.0, Gson 2.14.0.');
+    console.log('Play Gradle dependency versions verified: Commons IO 2.22.0, Gson 2.14.0, Guava Android 33.7.2, Play Billing 9.1.0.');
   } catch (error) {
     console.error(error.message);
     process.exit(1);

@@ -37,6 +37,7 @@ cd android
 mkdir -p /workspace/artifacts/native-tests
 cp -a ../play-native-modules/soundboard-device-audio/android/build/test-results/testReleaseUnitTest /workspace/artifacts/native-tests/
 '@
+$containerScript = $containerScript -replace "`r`n?", "`n"
 $dockerArgs = @(
   'run', '--rm',
   '-e', 'EXPO_NO_DOTENV=1',

@@ -2,11 +2,14 @@ import { File } from 'expo-file-system';
 import { pickTransferFolder, copyTransferEntry } from '../../../app-client/src/transfer/folderTransfer';
 import type { SavedClip } from '../../../app-client/src/editor/catalog';
 import { commitImportedClips, prepareImportedClips, type PreparedClipImport } from '../data/library';
-import { PLAY_LIBRARY_DIRECTORY } from '../data/snapshot';
+import { loadBoards } from '../data/boards.ts';
+import { hasPendingSnapshotTransaction, PLAY_LIBRARY_DIRECTORY } from '../data/snapshot.ts';
+import { mergeTransferBoards } from './soundbiteTransferBoards.ts';
 
 export interface SoundbiteImportResult {
   imported: number;
   skipped: number;
+  boardsAdded?: number;
 }
 
 function checkAborted(signal?: AbortSignal): void {
@@ -25,8 +28,13 @@ export async function importSoundbites(signal?: AbortSignal): Promise<SoundbiteI
 
   const entries = selected.manifest.clips.map(({ sizeBytes: _sizeBytes, crc32: _crc32, ...clip }) => clip as SavedClip);
   const prepared: PreparedClipImport = prepareImportedClips(entries);
+  const existingBoards = selected.manifest.version === 2 ? loadBoards() : undefined;
+  const boardMerge = selected.manifest.version === 2
+    ? mergeTransferBoards(existingBoards!, selected.manifest.boards)
+    : undefined;
   const entriesById = new Map(selected.manifest.clips.map((entry) => [entry.id, entry]));
   const copied: File[] = [];
+  let commitStarted = false;
   try {
     PLAY_LIBRARY_DIRECTORY.create({ intermediates: true, idempotent: true });
     for (const clip of prepared.entries) {
@@ -43,11 +51,16 @@ export async function importSoundbites(signal?: AbortSignal): Promise<SoundbiteI
       }
     }
     checkAborted(signal);
-    const result = commitImportedClips(prepared);
-    return { imported: result.imported.length, skipped: result.skipped };
+    commitStarted = true;
+    const result = commitImportedClips(prepared, boardMerge && existingBoards ? { boards: boardMerge.boards, expectedBoards: existingBoards } : undefined);
+    return { imported: result.imported.length, skipped: result.skipped, ...(boardMerge ? { boardsAdded: boardMerge.boardsAdded } : {}) };
   } catch (error) {
-    for (const file of copied) {
-      try { if (file.exists) file.delete(); } catch { /* retain the original failure */ }
+    // A durable transaction journal owns the copied media until replay has
+    // committed its catalog snapshot; leave it in place for crash recovery.
+    if (!commitStarted || !hasPendingSnapshotTransaction()) {
+      for (const file of copied) {
+        try { if (file.exists) file.delete(); } catch { /* retain the original failure */ }
+      }
     }
     throw error;
   }

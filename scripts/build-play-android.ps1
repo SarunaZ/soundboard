@@ -2,10 +2,8 @@ param(
   [switch] $StageOnly,
   [switch] $EnableDeviceAudioCapture,
   [switch] $DisableDeviceAudioCapture,
-  [switch] $EnableProductAnalytics,
-  [switch] $AnalyticsDiagnostics,
-  [string] $PostHogProjectToken = '',
   [string] $StagePath = '',
+  [string] $FfmpegSourceCache = '',
   [ValidatePattern('^(arm64-v8a|x86_64|armeabi-v7a|x86)(,(arm64-v8a|x86_64|armeabi-v7a|x86))*$')]
   [string] $ReactNativeArchitectures = 'arm64-v8a'
 )
@@ -17,20 +15,20 @@ if ($EnableDeviceAudioCapture -and $DisableDeviceAudioCapture) {
   throw 'Use only one of -EnableDeviceAudioCapture and -DisableDeviceAudioCapture.'
 }
 $deviceAudioCaptureEnabled = -not $DisableDeviceAudioCapture
-$analyticsEnabled = [bool]$EnableProductAnalytics
-$analyticsDiagnosticsEnabled = [bool]$AnalyticsDiagnostics
-$postHogSdkVersion = '1.61.2'
-$postHogHost = 'https://eu.i.posthog.com'
-if ($analyticsDiagnosticsEnabled -and -not $analyticsEnabled) {
-  throw 'Use -AnalyticsDiagnostics only together with -EnableProductAnalytics.'
-}
-if (-not $analyticsEnabled -and $PostHogProjectToken) {
-  throw 'A PostHog project token requires -EnableProductAnalytics.'
-}
-
 $repo = (& git rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $repo) { throw 'Run this script from inside the soundboard Git worktree.' }
 $repo = [IO.Path]::GetFullPath($repo)
+$ffmpegSourceCachePath = ''
+if ($FfmpegSourceCache) {
+  $ffmpegSourceCachePath = [IO.Path]::GetFullPath($FfmpegSourceCache)
+  if (-not (Test-Path -LiteralPath $ffmpegSourceCachePath -PathType Container)) { throw "FFmpeg source cache directory does not exist: $ffmpegSourceCachePath" }
+  if (((Get-Item -LiteralPath $ffmpegSourceCachePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing reparse-point FFmpeg source cache directory.' }
+  foreach ($evidenceName in @('ffmpeg-8.0.3.tar.xz', 'ffmpeg-8.0.3.tar.xz.asc', 'ffmpeg-devel.asc')) {
+    $evidencePath = Join-Path $ffmpegSourceCachePath $evidenceName
+    if (-not (Test-Path -LiteralPath $evidencePath -PathType Leaf)) { throw "FFmpeg source cache is missing $evidenceName" }
+    if (((Get-Item -LiteralPath $evidencePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing reparse-point FFmpeg cache file: $evidenceName" }
+  }
+}
 $sourceCommit = (& git -C $repo rev-parse HEAD).Trim()
 $workingTreeDirty = [bool]((& git -C $repo status --porcelain) | Where-Object { $_ })
 $dataRoot = [IO.Path]::GetFullPath((Join-Path $repo 'data'))
@@ -51,30 +49,6 @@ if (-not $stage.StartsWith($dataRoot + [IO.Path]::DirectorySeparatorChar, [Strin
 $appPlay = Join-Path $repo 'app-play'
 if (-not (Test-Path -LiteralPath $appPlay -PathType Container)) { throw 'app-play/ is missing.' }
 $playPackageManifest = Get-Content -LiteralPath (Join-Path $appPlay 'package.json') -Raw | ConvertFrom-Json
-$postHogSdkVersion = $playPackageManifest.dependencies.'@posthog/core'
-if ($postHogSdkVersion -ne '1.61.2') { throw 'The reviewed Play analytics SDK version must remain pinned to @posthog/core 1.61.2.' }
-if ($analyticsEnabled -and -not $PostHogProjectToken) {
-  $PostHogProjectToken = [Environment]::GetEnvironmentVariable('EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN', 'Process')
-  if (-not $PostHogProjectToken) {
-    $analyticsEnvPath = Join-Path $appPlay '.env.local'
-    if (Test-Path -LiteralPath $analyticsEnvPath -PathType Leaf) {
-      $tokenAssignments = @(
-        foreach ($line in Get-Content -LiteralPath $analyticsEnvPath) {
-          if ($line -match '^\s*EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN\s*=\s*(.*?)\s*$') { $Matches[1] }
-        }
-      )
-      if ($tokenAssignments.Count -ne 1) { throw 'Set exactly one EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN entry in app-play/.env.local or pass -PostHogProjectToken.' }
-      $PostHogProjectToken = $tokenAssignments[0]
-      if ($PostHogProjectToken.Length -ge 2 -and (($PostHogProjectToken[0] -eq '"' -and $PostHogProjectToken[-1] -eq '"') -or ($PostHogProjectToken[0] -eq "'" -and $PostHogProjectToken[-1] -eq "'"))) {
-        $PostHogProjectToken = $PostHogProjectToken.Substring(1, $PostHogProjectToken.Length - 2)
-      }
-    }
-  }
-}
-if ($analyticsEnabled -and $PostHogProjectToken -notmatch '^phc_[A-Za-z0-9_-]{8,196}$') {
-  throw 'Product analytics requires a valid public PostHog project token (phc_...). Set it in app-play/.env.local or pass -PostHogProjectToken; do not use a secret or personal API key.'
-}
-
 $appPlayFiles = @('index.ts', 'App.tsx', 'app.json', 'app.config.js', 'package.json', 'tsconfig.json', '.gitignore', 'README.md')
 $appPlayAssetFiles = @(
   'assets/stimyz/icon.png',
@@ -82,7 +56,7 @@ $appPlayAssetFiles = @(
   'assets/stimyz/android-icon-monochrome.png',
   'assets/stimyz/stimmyz-logo-transparent.png'
 )
-$appPlayTrees = @('src/ui', 'src/data', 'src/media', 'src/analytics', 'src/onboarding')
+$appPlayTrees = @('src/ui', 'src/data', 'src/media', 'src/monetization', 'src/onboarding')
 $optionalAppPlayTrees = @('src/types', 'plugins')
 $deviceAudioNativeFiles = @(
   'package.json',
@@ -102,6 +76,12 @@ $deviceAudioNativeFiles = @(
   'android/src/main/java/dev/sarunas/soundboard/deviceaudio/DeviceAudioCaptureService.kt',
   'android/src/main/java/dev/sarunas/soundboard/deviceaudio/DeviceAudioConsentActivity.kt',
   'android/src/main/java/dev/sarunas/soundboard/deviceaudio/SoundboardDeviceAudioModule.kt'
+)
+$playBillingNativeFiles = @(
+  'package.json', 'index.js', 'index.d.ts', 'expo-module.config.json', 'android/build.gradle',
+  'android/src/main/java/dev/sarunas/soundboard/playbilling/SoundboardPlayBillingModule.kt',
+  'android/src/main/java/dev/sarunas/soundboard/playbilling/BillingOfflineGracePolicy.kt',
+  'android/src/test/java/dev/sarunas/soundboard/playbilling/BillingOfflineGracePolicyTest.kt'
 )
 $sharedLeaves = @(
   'app-client/src/audio/engine.ts',
@@ -124,6 +104,7 @@ $rootFiles = @(
   'scripts/assert-play-gradle-security-versions.cjs',
   '.yarn/patches/metro-npm-0.84.4-security.patch',
   '.yarn/patches/node-forge-npm-1.4.0-security.patch',
+  '.yarn/patches/deepmerge-npm-4.3.1-security.patch',
   'scripts/native-ffmpeg/build-android.sh',
   'scripts/native-ffmpeg/README.md',
   'scripts/native-ffmpeg/LICENSE',
@@ -211,6 +192,17 @@ $unexpectedNativeFiles = @($actualNativeFiles | Where-Object { $_ -notin $device
 if ($unexpectedNativeFiles.Count -gt 0) { throw "Unallowlisted native module file found: $($unexpectedNativeFiles[0])" }
 foreach ($file in $deviceAudioNativeFiles) { Copy-StageFile "app-play/play-native-modules/soundboard-device-audio/$file" }
 
+$billingModuleRoot = Join-Path $appPlay 'play-native-modules/soundboard-play-billing'
+if (-not (Test-Path -LiteralPath $billingModuleRoot -PathType Container)) { throw 'The allowlisted Play Billing module is missing.' }
+$billingItems = @(Get-ChildItem -LiteralPath $billingModuleRoot -Recurse -Force)
+foreach ($item in $billingItems) {
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing reparse point in Play Billing module: $($item.FullName)" }
+}
+$actualBillingFiles = @($billingItems | Where-Object { -not $_.PSIsContainer } | ForEach-Object { [IO.Path]::GetRelativePath($billingModuleRoot, $_.FullName).Replace('\', '/') })
+$unexpectedBillingFiles = @($actualBillingFiles | Where-Object { $_ -notin $playBillingNativeFiles })
+if ($unexpectedBillingFiles.Count -gt 0) { throw "Unallowlisted Play Billing module file found: $($unexpectedBillingFiles[0])" }
+foreach ($file in $playBillingNativeFiles) { Copy-StageFile "app-play/play-native-modules/soundboard-play-billing/$file" }
+
 $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse -Force)
 if ($files.Count -eq 0) { throw 'The Play stage is empty.' }
 foreach ($item in $files) {
@@ -232,17 +224,12 @@ $record = [ordered]@{
   profile = 'play'
   stageOnly = [bool]$StageOnly
   deviceAudioCaptureEnabled = [bool]$deviceAudioCaptureEnabled
-  analyticsEnabled = [bool]$analyticsEnabled
-  analyticsHost = $postHogHost
-  productAnalyticsSdk = '@posthog/core'
-  productAnalyticsSdkVersion = $postHogSdkVersion
   stagedAtUtc = [DateTime]::UtcNow.ToString('o')
   sourceRoot = $repo
   sourceCommit = $sourceCommit
   workingTreeDirty = $workingTreeDirty
   files = @($inventory)
 }
-if ($analyticsEnabled) { $record['productAnalyticsDiagnosticsEnabled'] = [bool]$analyticsDiagnosticsEnabled }
 $inventoryPath = Join-Path $stage 'play-stage-inventory.json'
 $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inventoryPath -Encoding utf8
 
@@ -301,7 +288,13 @@ cd android
   test -s /workspace/artifacts/gradle-release-runtime-dependencies.txt
   node /tmp/play-project/scripts/assert-play-gradle-security-versions.cjs /workspace/artifacts/gradle-release-runtime-dependencies.txt
   echo "Release runtime dependency inventory saved before assemble."
-./gradlew :app:assembleRelease :app:bundleRelease --no-daemon "-PreactNativeArchitectures=$SOUNDBOARD_RN_ARCH"
+./gradlew :app:assembleRelease :app:bundleRelease :soundboard-play-billing:testReleaseUnitTest --no-daemon "-PreactNativeArchitectures=$SOUNDBOARD_RN_ARCH"
+billing_test_results=/tmp/play-project/app-play/play-native-modules/soundboard-play-billing/android/build/test-results/testReleaseUnitTest
+test -d "$billing_test_results"
+mapfile -t billing_test_reports < <(find "$billing_test_results" -type f -name '*.xml' -print)
+if [ "${#billing_test_reports[@]}" -eq 0 ]; then echo 'Play Billing native unit-test XML reports are missing.' >&2; exit 1; fi
+mkdir -p /workspace/artifacts/billing-native-tests
+cp -a "$billing_test_results" /workspace/artifacts/billing-native-tests/
 apk="/tmp/play-project/app-play/android/app/build/outputs/apk/release/app-release-unsigned.apk"
 aab="/tmp/play-project/app-play/android/app/build/outputs/bundle/release/app-release.aab"
 test -s "$apk"
@@ -346,6 +339,7 @@ for blocked in android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE
 done
 if printf '%s\n' "$permissions" | grep -Fxq 'android.permission.SYSTEM_ALERT_WINDOW'; then echo 'Overlay permission must remain absent from the Play artifact.' >&2; exit 1; fi
 if ! printf '%s\n' "$permissions" | grep -Fxq 'android.permission.RECORD_AUDIO'; then echo 'Recording permission is missing from the Play artifact.' >&2; exit 1; fi
+if ! printf '%s\n' "$permissions" | grep -Fxq 'com.android.vending.BILLING'; then echo 'Play Billing permission is missing from the Play artifact.' >&2; exit 1; fi
 if [ "$capture_enabled" = true ]; then
   for required in android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION android.permission.POST_NOTIFICATIONS; do
     if ! printf '%s\n' "$permissions" | grep -Fxq "$required"; then echo "Required capture permission is missing: $required" >&2; exit 1; fi
@@ -422,6 +416,12 @@ for artifact in "$apk" "$aab"; do
     echo "Forbidden extractor marker is present in $artifact" >&2
     exit 1
   fi
+  analytics_markers="$audit/product-analytics-payload-matches.txt"
+  if grep -RaiIlE 'io[./]posthog|com[./]posthog|posthog[-.]android|posthog[-.]react.native|app\.posthog\.com|(us|eu)\.i\.posthog\.com' "$audit" > "$analytics_markers"; then
+    echo "Product analytics SDK or ingestion host is present in $artifact" >&2
+    cat "$analytics_markers" >&2
+    exit 1
+  fi
   signatures="$audit/signature-files.txt"
   find "$audit" -type f -path '*/META-INF/*' > "$signatures"
   if grep -Eiq '\.(RSA|EC|DSA|SF)$' "$signatures"; then echo "Signature entry found in unsigned artifact $artifact" >&2; exit 1; fi
@@ -430,6 +430,9 @@ done
 find . -path '*/build/generated/autolinking/*' -type f -print | sort > /workspace/artifacts/native-autolinking-files.txt
 expo_modules_list=/tmp/play-project/node_modules/expo/android/build/generated/expo/src/main/java/expo/modules/ExpoModulesPackageList.kt
 test -s "$expo_modules_list"
+if ! grep -Fq 'SoundboardDeviceAudioModule' "$expo_modules_list"; then echo 'The isolated SoundboardDeviceAudio Expo module is missing from the generated Expo module package list.' >&2; exit 1; fi
+if ! grep -Fq 'SoundboardPlayBillingModule' "$expo_modules_list"; then echo 'The isolated SoundboardPlayBilling Expo module is missing from the generated Expo module package list.' >&2; exit 1; fi
+cp "$expo_modules_list" /workspace/artifacts/ExpoModulesPackageList.kt
 printf '%s\n' "$expo_modules_list" >> /workspace/artifacts/native-autolinking-files.txt
 sort -u -o /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-files.txt
 test -s /workspace/artifacts/native-autolinking-files.txt
@@ -438,11 +441,19 @@ while IFS= read -r generated; do
   if grep -aiE 'soundboard-youtube|SoundboardYoutube|soundboard[/.$]youtube|yt-dlp|youtube-dl|YoutubeExtractor|NativeYoutube|com[./]yausername|libpython|quickjs|youtubedl' "$generated"; then echo 'Forbidden downloader dependency is present in generated native autolinking graph.' >&2; exit 1; fi
 done < /workspace/artifacts/native-autolinking-files.txt
 module_registered=false
+billing_module_registered=false
 while IFS= read -r generated; do
   if grep -aiE 'SoundboardDeviceAudioModule|SoundboardDeviceAudio' "$generated" >/dev/null; then module_registered=true; break; fi
 done < /workspace/artifacts/native-autolinking-files.txt
 if [ "$module_registered" != true ]; then
   echo 'The isolated SoundboardDeviceAudio Expo module is missing from native autolinking.' >&2
+  exit 1
+fi
+while IFS= read -r generated; do
+  if grep -aiE 'SoundboardPlayBillingModule|SoundboardPlayBilling' "$generated" >/dev/null; then billing_module_registered=true; break; fi
+done < /workspace/artifacts/native-autolinking-files.txt
+if [ "$billing_module_registered" != true ]; then
+  echo 'The isolated SoundboardPlayBilling Expo module is missing from native autolinking.' >&2
   exit 1
 fi
 mapping_file=/tmp/play-project/app-play/android/app/build/outputs/mapping/release/mapping.txt
@@ -454,43 +465,32 @@ mv "/workspace/artifacts/$apk_filename.unverified" "/workspace/artifacts/$apk_fi
 mv /workspace/artifacts/soundboard-play-unsigned.aab.unverified /workspace/artifacts/soundboard-play-unsigned.aab
 sha256sum "/workspace/artifacts/$apk_filename" /workspace/artifacts/soundboard-play-unsigned.aab > /workspace/artifacts/SHA256SUMS
 stat -c 'sizeBytes=%s' "/workspace/artifacts/$apk_filename" > /workspace/artifacts/release-info.txt
-printf 'applicationId=%s\nversionName=%s\nversionCode=%s\nminSdk=%s\ntargetSdk=%s\narchitectures=%s\nminifyEnabled=true\nshrinkResources=true\nmappingFile=mapping.txt\nsigned=false\nallowBackup=false\nusesCleartextTraffic=false\nrecordAudioPermission=true\nprojectionCaptureEnabled=%s\nproductAnalyticsEnabled=%s\nproductAnalyticsHost=https://eu.i.posthog.com\nproductAnalyticsSdk=@posthog/core\nproductAnalyticsSdkVersion=%s\nsourceCommit=%s\nworkingTreeDirty=%s\nbuildImageId=%s\nnodeVersion=%s\nyarnVersion=%s\n' "$expected_application_id" "$manifest_version_name" "$manifest_version_code" "$expected_min_sdk" "$expected_target_sdk" "$SOUNDBOARD_RN_ARCH" "$capture_enabled" "$EXPO_PUBLIC_PRODUCT_ANALYTICS_ENABLED" "$SOUNDBOARD_POSTHOG_SDK_VERSION" "$SOUNDBOARD_SOURCE_COMMIT" "$SOUNDBOARD_SOURCE_DIRTY" "$SOUNDBOARD_BUILD_IMAGE_ID" "$(node --version)" "$(yarn --version)" >> /workspace/artifacts/release-info.txt
-if [ "$EXPO_PUBLIC_PRODUCT_ANALYTICS_ENABLED" = true ]; then printf 'productAnalyticsDiagnosticsEnabled=%s\n' "${EXPO_PUBLIC_PRODUCT_ANALYTICS_DIAGNOSTICS:-false}" >> /workspace/artifacts/release-info.txt; fi
-printf 'sourceStageVerified=true\nextractorSourceOrBinaryMarkers=absent\nnativeModuleAutolinking=device-audio-only\n' >> /workspace/artifacts/release-info.txt
-sha256sum /workspace/artifacts/apk-badging.txt /workspace/artifacts/permissions.txt /workspace/artifacts/merged-AndroidManifest.xml /workspace/artifacts/apk-elf-page-alignment.txt /workspace/artifacts/aab-elf-page-alignment.txt /workspace/artifacts/zipalign-report.txt /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-sha256.txt /workspace/artifacts/release-info.txt /workspace/artifacts/mapping.txt /workspace/artifacts/gradle-release-runtime-dependencies.txt /workspace/artifacts/packaged-native-ffmpeg-sha256.txt >> /workspace/artifacts/SHA256SUMS
+printf 'applicationId=%s\nversionName=%s\nversionCode=%s\nminSdk=%s\ntargetSdk=%s\narchitectures=%s\nminifyEnabled=true\nshrinkResources=true\nmappingFile=mapping.txt\nsigned=false\nallowBackup=false\nusesCleartextTraffic=false\nrecordAudioPermission=true\nprojectionCaptureEnabled=%s\nsourceCommit=%s\nworkingTreeDirty=%s\nbuildImageId=%s\nnodeVersion=%s\nyarnVersion=%s\n' "$expected_application_id" "$manifest_version_name" "$manifest_version_code" "$expected_min_sdk" "$expected_target_sdk" "$SOUNDBOARD_RN_ARCH" "$capture_enabled" "$SOUNDBOARD_SOURCE_COMMIT" "$SOUNDBOARD_SOURCE_DIRTY" "$SOUNDBOARD_BUILD_IMAGE_ID" "$(node --version)" "$(yarn --version)" >> /workspace/artifacts/release-info.txt
+printf 'sourceStageVerified=true\nextractorSourceOrBinaryMarkers=absent\nproductAnalyticsSdkAndIngestionMarkers=absent\nplayBillingPermission=true\nplayBillingClientVersion=9.1.0\nbillingNativeUnitTests=passed\nnativeModuleAutolinking=device-audio+play-billing\ndeviceAudioModuleRegistered=true\nplayBillingModuleRegistered=true\nnativeModuleRegistrationArtifact=ExpoModulesPackageList.kt\n' >> /workspace/artifacts/release-info.txt
+sha256sum /workspace/artifacts/apk-badging.txt /workspace/artifacts/permissions.txt /workspace/artifacts/merged-AndroidManifest.xml /workspace/artifacts/apk-elf-page-alignment.txt /workspace/artifacts/aab-elf-page-alignment.txt /workspace/artifacts/zipalign-report.txt /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-sha256.txt /workspace/artifacts/ExpoModulesPackageList.kt /workspace/artifacts/release-info.txt /workspace/artifacts/mapping.txt /workspace/artifacts/gradle-release-runtime-dependencies.txt /workspace/artifacts/packaged-native-ffmpeg-sha256.txt >> /workspace/artifacts/SHA256SUMS
 find /workspace/artifacts/native-ffmpeg -type f -print0 | sort -z | xargs -0 sha256sum >> /workspace/artifacts/SHA256SUMS
+find /workspace/artifacts/billing-native-tests -type f -name '*.xml' -print0 | sort -z | xargs -0 sha256sum >> /workspace/artifacts/SHA256SUMS
 '@
 $containerBuild = [regex]::Replace($containerBuild, "`r`n?", "`n")
 $dockerArgs = @(
   'run', '--rm',
   '-e', 'EXPO_NO_DOTENV=1',
   '-e', ('EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED=' + ($(if ($deviceAudioCaptureEnabled) { 'true' } else { 'false' }))),
-  '-e', ('EXPO_PUBLIC_PRODUCT_ANALYTICS_ENABLED=' + ($(if ($analyticsEnabled) { 'true' } else { 'false' }))),
-  '-e', 'EXPO_PUBLIC_POSTHOG_HOST=https://eu.i.posthog.com',
-  '-e', 'EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN',
   '-e', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
   '-e', "SOUNDBOARD_BUILD_IMAGE_ID=$buildImageId",
   '-e', "SOUNDBOARD_SOURCE_COMMIT=$sourceCommit",
   '-e', "SOUNDBOARD_SOURCE_DIRTY=$workingTreeDirty",
   '-e', "SOUNDBOARD_RN_ARCH=$ReactNativeArchitectures",
-  '-e', "SOUNDBOARD_POSTHOG_SDK_VERSION=$postHogSdkVersion",
   '-v', "${stage}:/workspace",
   '-v', 'soundboard_gradle:/gradle',
   '-v', 'soundboard_yarn-cache:/root/.yarn/berry/cache',
   '-w', '/workspace'
 )
-if ($analyticsDiagnosticsEnabled) { $dockerArgs += @('-e', 'EXPO_PUBLIC_PRODUCT_ANALYTICS_DIAGNOSTICS=true') }
-$dockerArgs += @('soundboard-android:local', 'bash', '-lc', $containerBuild)
-$priorPostHogToken = [Environment]::GetEnvironmentVariable('EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN', 'Process')
-$hadPriorPostHogToken = Test-Path Env:EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN
-try {
-  if ($analyticsEnabled) { $env:EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN = $PostHogProjectToken }
-  else { $env:EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN = '' }
-  & docker @dockerArgs
-} finally {
-  if ($hadPriorPostHogToken) { $env:EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN = $priorPostHogToken }
-  else { Remove-Item Env:EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN -ErrorAction SilentlyContinue }
+if ($ffmpegSourceCachePath) {
+  $dockerArgs += @('-v', "${ffmpegSourceCachePath}:/ffmpeg-source-cache:ro", '-e', 'FFMPEG_SOURCE_CACHE=/ffmpeg-source-cache')
 }
+$dockerArgs += @('soundboard-android:local', 'bash', '-lc', $containerBuild)
+& docker @dockerArgs
 if ($LASTEXITCODE -ne 0) { throw "Play build or artifact checks failed. Staged sources are preserved at $stage" }
 
 $apkFilename = if ($deviceAudioCaptureEnabled) { 'soundboard-play-testing-capture-unsigned.apk' } else { 'soundboard-play-testing-unsigned.apk' }

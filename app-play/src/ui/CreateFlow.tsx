@@ -17,13 +17,12 @@ import { formatTime, Waveform } from './Waveform';
 import { pickGalleryArtwork } from './ArtworkPicker';
 import { Icon } from './Icons';
 import { TrimPreviewController, type TrimPreviewState } from '../media/trimPreview';
-import { getAnalyticsEpoch, trackAnalytics } from '../analytics/productAnalytics';
-import type { CreationSource } from '../analytics/schema';
-import { createCreateFlowAnalytics } from './createFlowAnalytics';
+import { QuotaExceededError } from '../monetization/limits';
 
 export type AssignmentTarget = { boardId: string; padId?: string; expectedClipId?: string | null } | null;
 export type InitialAction = 'file' | 'record' | 'device-audio';
 type Step = 'source' | 'trim' | 'customize';
+type CreationSource = 'mic' | 'device' | 'file';
 
 function blendHex(foreground: string, background: string, foregroundRatio: number): string {
   const foregroundRgb = foreground.slice(1).match(/.{2}/g)?.map((part) => Number.parseInt(part, 16));
@@ -55,8 +54,8 @@ function waitForForeground(signal: AbortSignal): Promise<boolean> {
   });
 }
 
-export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCancel, onSaved }: {
-  theme: Theme; target: AssignmentTarget; initialAction?: InitialAction; analyticsEpoch: number | null; onCancel: () => void; onSaved: (clip: LocalClip, target: AssignmentTarget, artwork?: DraftArtwork) => Promise<boolean>;
+export function CreateFlow({ active = true, theme, target, initialAction, libraryOnly = false, onCancel, onSaved, onManageLibrary, onExplorePro }: {
+  active?: boolean; theme: Theme; target: AssignmentTarget; initialAction?: InitialAction; libraryOnly?: boolean; onCancel: () => void; onSaved: (clip: LocalClip, target: AssignmentTarget, artwork?: DraftArtwork, libraryOnly?: boolean) => Promise<boolean>; onManageLibrary?: () => void; onExplorePro?: () => void;
 }) {
   const [step, setStep] = useState<Step>('source');
   const [source, setSource] = useState<LocalAudioSource | null>(null);
@@ -74,6 +73,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
   const [previewReady, setPreviewReady] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceAudioStatus | null>(null);
   const [message, setMessage] = useState('');
+  const [libraryQuotaError, setLibraryQuotaError] = useState(false);
   const [artwork, setArtwork] = useState<DraftArtwork | null>(null);
   const [imagePreparing, setImagePreparing] = useState(false);
   const [artworkImageFailed, setArtworkImageFailed] = useState(false);
@@ -102,16 +102,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
   const scrollRef = useRef<ScrollView | null>(null);
   const nameInputRef = useRef<TextInput | null>(null);
   const keyboardReveal = useKeyboardInputReveal(scrollRef, true);
-  const flowAnalyticsRef = useRef<ReturnType<typeof createCreateFlowAnalytics> | null>(null);
-  if (!flowAnalyticsRef.current) flowAnalyticsRef.current = createCreateFlowAnalytics(analyticsEpoch, getAnalyticsEpoch, trackAnalytics);
-  const flowAnalytics = flowAnalyticsRef.current;
-
-  function startAnalyticsFlow(source: CreationSource) { flowAnalytics.start(source); }
-  function trackCreationFailure(stage: 'permission' | 'capture' | 'import' | 'trim' | 'save', errorClass: 'permission_denied' | 'unavailable' | 'invalid_media' | 'limit_exceeded' | 'capture_failed' | 'processing_failed' | 'save_failed' | 'unknown', sourceHint?: CreationSource) {
-    flowAnalytics.failed(stage, errorClass, sourceHint);
-  }
-  function trackTrimViewed() { flowAnalytics.trimViewed(); }
-  function adoptAnalyticsSource(source: CreationSource) { flowAnalytics.adopt(source); }
 
   useEffect(() => {
     sourceRef.current = source;
@@ -122,6 +112,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
   }, [step]);
 
   useEffect(() => {
+    if (!active) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (Keyboard.isVisible()) { Keyboard.dismiss(); return true; }
       if (recorderRef.current) { confirmDiscardRecording(); return true; }
@@ -129,7 +120,15 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       return true;
     });
     return () => subscription.remove();
-  }, [step, busy, source]);
+  }, [active, step, busy, source]);
+
+  useEffect(() => {
+    if (active) return;
+    resetTrimPreview();
+    if (permissionPendingRef.current) controller.current?.abort();
+    if (recorderRef.current) void interruptRecording();
+    if (deviceCaptureRef.current) void discardDeviceCapture();
+  }, [active]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -161,7 +160,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
   }, []);
 
   useEffect(() => {
-    if (!initialAction || initialActionStartedRef.current) return;
+    if (!active || !initialAction || initialActionStartedRef.current) return;
     let cancelled = false;
     const frame = requestAnimationFrame(() => {
       if (cancelled || !mountedRef.current || initialActionStartedRef.current) return;
@@ -176,9 +175,10 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       });
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [initialAction]);
+  }, [active, initialAction]);
 
   useEffect(() => {
+    if (!active) return;
     const timer = setInterval(() => {
       const recorder = recorderRef.current;
       if (recorder && recordingRef.current) {
@@ -203,7 +203,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       if (next === 'active' && deviceCaptureRef.current) void refreshDeviceCapture();
     });
     return () => { clearInterval(timer); subscription.remove(); };
-  }, []);
+  }, [active]);
 
   async function discardActiveRecording() {
     recordingRef.current = false;
@@ -233,7 +233,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
 
   async function startRecording() {
     if (busy || recorderRef.current || deviceCaptureRef.current || permissionPendingRef.current) return;
-    startAnalyticsFlow('mic');
     const op = new AbortController(); controller.current = op;
     permissionPendingRef.current = true;
     setBusy(true); setMessage('Allow microphone access to record a sound.');
@@ -244,7 +243,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       permissionPendingRef.current = false;
       if (!mountedRef.current || op.signal.aborted) return;
       if (!permission.granted) {
-        if (permission.status === 'denied') trackCreationFailure('permission', 'permission_denied', 'mic');
         setMessage('Microphone access is off. Allow microphone access in your device settings, then try again.');
         return;
       }
@@ -270,7 +268,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
         await recorder.dispose().catch(() => {});
       }
       const detail = error instanceof Error ? error.message : 'Microphone access was not available.';
-      trackCreationFailure('capture', 'capture_failed', 'mic');
       if (mountedRef.current) setMessage(detail);
     } finally { permissionPendingRef.current = false; if (mountedRef.current) setBusy(false); }
   }
@@ -282,7 +279,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
     const op = new AbortController(); controller.current = op;
     try {
       const captured = await recorder.stop(op.signal);
-      flowAnalytics.recordingCompleted('mic', captured.durationMs / 1000);
       await recorder.dispose().catch(() => {});
       pendingCaptureRef.current = captured;
       if (op.signal.aborted) { pendingCaptureRef.current = null; void disposeLocalAudioSource(captured); return; }
@@ -304,7 +300,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       await recorder.cancel().catch(() => {});
       await recorder.dispose().catch(() => {});
       recorderRef.current = null;
-      if (!op.signal.aborted) trackCreationFailure('capture', 'capture_failed', 'mic');
       if (!op.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not finish this recording. Try again.');
       setBusy(false);
     }
@@ -312,8 +307,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
 
   async function startDeviceCapture() {
     if (busy || recorderRef.current || deviceCaptureRef.current || permissionPendingRef.current) return;
-    startAnalyticsFlow('device');
-    if (!isDeviceAudioCaptureSupported()) { trackCreationFailure('capture', 'unavailable', 'device'); setMessage('Device audio capture is unavailable in this build or on this device. Import a file or record with the microphone instead.'); return; }
     const capture = createDeviceAudioCaptureController();
     deviceCaptureRef.current = capture;
     deviceResultHandledRef.current = false;
@@ -331,7 +324,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
         try { await capture.cancel(); deviceCaptureRef.current = null; setDeviceStatus(null); setMessage('Recording consent was cancelled. Nothing was saved.'); }
         catch (error) { setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing.'); }
       } else if (status.state === 'failed') {
-        trackCreationFailure('capture', 'unavailable', 'device');
         try { await capture.cancel(); deviceCaptureRef.current = null; setDeviceStatus(null); setMessage(status.error || 'Could not start device audio recording.'); }
         catch (error) { setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing.'); }
       } else if (status.state === 'ready') {
@@ -341,7 +333,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       }
     } catch (error) {
       setDeviceStatus(capture.getStatus());
-      trackCreationFailure('capture', 'capture_failed', 'device');
       setMessage(error instanceof Error ? error.message : 'Could not start device audio recording.');
       try { await capture.cancel(); if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null; setDeviceStatus(null); }
       catch (cleanupError) { setDeviceStatus(capture.getStatus()); setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.'); }
@@ -364,7 +355,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       else if (status.state === 'stopping') setMessage((current) => current.startsWith('Complete the Android permission') || current.startsWith('Recording device audio. Switch')
         ? 'Finishing device audio…' : current);
       else if (status.state === 'failed' || status.state === 'cancelled') {
-        if (status.state === 'failed') trackCreationFailure('capture', 'capture_failed', 'device');
         deviceResultHandledRef.current = true;
         setMessage(status.error || (status.state === 'cancelled' ? 'Device audio recording was cancelled. Nothing was saved.' : 'Device audio recording could not be completed.'));
         try {
@@ -401,7 +391,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       }
     } catch (error) {
       if (!op.signal.aborted && mountedRef.current) {
-        trackCreationFailure('capture', 'capture_failed', 'device');
         setMessage(`${error instanceof Error ? error.message : 'Could not finish device audio recording.'} Try again, record with the microphone, or import a file.`);
         try {
           await capture.cancel();
@@ -428,7 +417,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       await offerDeviceCapturedSource(capture, adopted.source, adopted.quiet);
     } catch (error) {
       if (mountedRef.current && !signal?.aborted) {
-        trackCreationFailure('capture', 'processing_failed', 'device');
         setMessage(`${error instanceof Error ? error.message : 'Could not open the captured audio.'} It may be silence or the source app may limit capture. Try again, use the microphone, or import a file.`);
         try {
           await capture.cancel();
@@ -449,7 +437,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       return;
     }
     deviceSourceOfferedRef.current = true;
-    flowAnalytics.recordingCompleted('device', captured.durationMs / 1000);
     if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
     setDeviceStatus(null);
     await offerCapturedSource(captured, 'Device audio recording', quiet, 'device');
@@ -513,9 +500,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
     if (current) await disposeLocalAudioSource(current);
     if (!mountedRef.current) { await disposeLocalAudioSource(captured); return; }
     clearArtwork();
-    adoptAnalyticsSource(sourceKind);
     sourceRef.current = captured; setSource(captured); setName(title); setStartMs(0); setEndMs(Math.min(60_000, captured.durationMs)); setRender(null); setFineTune(false); setStep('trim'); setMessage(quiet ? 'This capture is very quiet. Review the waveform and preview it; retry if you hear no useful audio.' : ''); setBusy(false); setRecordingElapsedMs(0);
-    trackTrimViewed();
   }
 
   function requestCancel() {
@@ -555,7 +540,6 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
     controller.current?.abort();
     const previous = sourceRef.current;
     const previousStep = step;
-    startAnalyticsFlow('file');
     setBusy(true); setMessage('Choose one audio file to begin.'); setStep('source');
     const op = new AbortController(); controller.current = op;
     try {
@@ -565,11 +549,8 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       if (previous) await disposeLocalAudioSource(previous);
       if (op.signal.aborted) { void disposeLocalAudioSource(picked); return; }
       clearArtwork();
-      adoptAnalyticsSource('file');
       sourceRef.current = picked; setSource(picked); setName(picked.title.slice(0, 100)); setStartMs(0); setEndMs(Math.min(60_000, picked.durationMs)); setRender(null); setFineTune(false); setStep('trim'); setMessage('');
-      trackTrimViewed();
     } catch (error) { if (!op.signal.aborted) {
-      trackCreationFailure('import', 'unknown', 'file');
       setStep(previousStep); setMessage(error instanceof Error ? error.message : 'Could not open that audio file.');
     } }
     finally { if (!op.signal.aborted) setBusy(false); }
@@ -648,7 +629,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       if (op.signal.aborted) return;
       setRender(rendered); setStep('customize'); setMessage('');
     } catch (error) {
-      if (!op.signal.aborted) { trackCreationFailure('trim', 'processing_failed'); setMessage(error instanceof Error ? error.message : 'Could not render this range.'); }
+      if (!op.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not render this range. Choose a shorter section and try again.');
     } finally { if (!op.signal.aborted) setBusy(false); }
   }
 
@@ -657,6 +638,7 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
     const cleanName = name.trim();
     if (!cleanName) { setMessage('Give this sound a name before saving.'); return; }
     saveLocked.current = true;
+    setLibraryQuotaError(false);
     const op = new AbortController(); controller.current = op; setBusy(true); setMessage('Saving to Library…');
     try {
       // Reserve before writing audio so a settings I/O failure cannot leave a
@@ -665,21 +647,22 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
       const [color, colorEnd] = padGradientStops(colorIndex);
       const clip = await saveLocalAudioRender(source, render, cleanName, op.signal);
       if (op.signal.aborted) return;
-      flowAnalytics.saved((endMs - startMs) / 1000, artworkRef.current ? 'gallery' : 'default');
       try {
-        const assigned = await onSaved({ ...clip, icon, color, colorEnd, colorIndex }, target, artworkRef.current ?? undefined);
+        const assigned = await onSaved({ ...clip, icon, color, colorEnd, colorIndex }, target, artworkRef.current ?? undefined, libraryOnly);
         // The app callback owns the local artwork after it copies it into library storage.
         artworkRef.current = null;
         setArtwork(null);
-        setMessage(assigned ? 'Saved to your Library and board.' : 'Saved to Library. Board assignment failed; retry is available.');
+        setMessage(libraryOnly ? 'Saved to your Library.' : assigned ? 'Saved to your Library and board.' : 'Saved to Library. Board assignment failed; retry is available.');
       } catch {
         setMessage('Saved to Library. Board assignment failed; retry is available.');
       }
       onCancel();
     } catch (error) {
       if (!op.signal.aborted) {
-        trackCreationFailure('save', 'save_failed');
-        setMessage(error instanceof Error ? error.message : 'Could not save this sound. You can retry.');
+        if (error instanceof QuotaExceededError && error.kind === 'librarySounds') {
+          setLibraryQuotaError(true);
+          setMessage('Your Library reached its Free sound limit while this draft was open. Your recording and edits are still here.');
+        } else setMessage(error instanceof Error ? error.message : 'Could not save this sound. You can retry.');
         saveLocked.current = false;
       }
     } finally { if (!op.signal.aborted) setBusy(false); }
@@ -827,7 +810,11 @@ export function CreateFlow({ theme, target, initialAction, analyticsEpoch, onCan
         </View>
         <Text style={{ color: theme.muted, lineHeight: 20 }}>{artwork ? 'Your sound and Gallery picture will be stored on this device.' : artMode === 'default' ? 'Your sound will be stored on this device with the default music icon.' : 'Choose a Gallery picture to add artwork, or select Default to keep the music icon.'}</Text>
       </> : null}
-      {message ? <Text accessibilityLiveRegion="polite" style={{ color: /could not|failed|microphone access is off|denied|recording is empty|too short|stopped when the app/i.test(message.toLowerCase()) ? theme.danger : theme.muted }}>{message}</Text> : null}
+      {message ? <Text accessibilityLiveRegion="polite" style={{ color: libraryQuotaError || /could not|failed|microphone access is off|denied|recording is empty|too short|stopped when the app/i.test(message.toLowerCase()) ? theme.danger : theme.muted }}>{message}</Text> : null}
+      {libraryQuotaError ? <View style={styles.quotaActions}>
+        <ActionButton label="Manage my library" onPress={() => onManageLibrary?.()} theme={theme} variant="secondary" buttonStyle={{ flex: 1 }} />
+        <ActionButton label="Explore Stimmyz Pro" onPress={() => onExplorePro?.()} theme={theme} variant="primary" buttonStyle={{ flex: 1 }} />
+      </View> : null}
     </ScrollView>
     {step === 'source' && !recording && !recordingStopped ? <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.background }]}><ActionButton label="Cancel" onPress={requestCancel} theme={theme} variant="secondary" disabled={busy && Boolean(source)} /></View> : null}
     {step === 'trim' ? <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.background }]}><ActionButton label={busy ? 'Working…' : 'Next'} onPress={() => void renderRange()} theme={theme} variant="primary" disabled={busy} /></View> : null}
@@ -839,5 +826,5 @@ const styles = StyleSheet.create({
   root: { flex: 1 }, header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 12 }, back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   progress: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', paddingBottom: 16 }, progressItem: { flex: 1, alignItems: 'center', gap: 5 }, progressDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', zIndex: 1 }, connectorLayer: { position: 'absolute', top: 13, left: '16.666%', right: '16.666%', height: 2, flexDirection: 'row' }, connector: { height: 2, flex: 1 },
   scroll: { flex: 1 }, content: { gap: 12, paddingBottom: 20 }, card: { gap: 14 }, sourceScreen: { gap: 10, paddingTop: 4 }, sourceCard: { minHeight: 82, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 }, sourceIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, sourceCardCopy: { flex: 1, gap: 4 }, currentDraft: { gap: 10 }, recordingPanel: { minHeight: 230, justifyContent: 'center', alignItems: 'center', gap: 16, borderColor: '#ff526b' }, recordingHeadline: { flexDirection: 'row', alignItems: 'center', gap: 10 }, recordingDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#ff304f' }, compactSource: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1 }, compactSourceIcon: { width: 55, height: 55, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, compactSourceText: { flex: 1, gap: 2, minWidth: 0 }, waveCard: { borderRadius: 18, borderWidth: 1, padding: 15, gap: 0 }, previewTransport: { flexDirection: 'column', alignItems: 'stretch', gap: 10, marginTop: 4 }, previewButton: { minHeight: 48, width: '100%', paddingHorizontal: 12, borderWidth: 1, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, previewProgress: { width: '100%', minWidth: 0, gap: 7 }, previewTrack: { height: 6, borderRadius: 3, overflow: 'hidden' }, previewFill: { height: '100%', borderRadius: 3 }, previewTimes: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 }, finePanel: { paddingHorizontal: 12, paddingVertical: 10, gap: 0, borderRadius: 17 }, fineDisclosure: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, fineRight: { flexDirection: 'row', alignItems: 'center', gap: 8 }, fineControls: { gap: 10, paddingBottom: 12 }, tuneSection: { flexDirection: 'row', alignItems: 'center', gap: 8 }, tuneSectionStacked: { flexDirection: 'column', alignItems: 'stretch', gap: 6 }, tuneLabels: { flexDirection: 'row', alignItems: 'center', gap: 2 }, tuneLabelsStacked: { justifyContent: 'space-between' }, tuneButtons: { flex: 1, flexDirection: 'row', flexWrap: 'nowrap', gap: 4 }, tuneButtonsGrid: { flex: 0, width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, tuneButton: { minHeight: 44, minWidth: 0, flex: 1, borderRadius: 12, borderWidth: 1, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, tuneButtonGrid: { minHeight: 48, flex: 0, width: '47%' },
-  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 7 }, fieldLabel: { color: '#baa8ad', fontSize: 10, fontWeight: '800', letterSpacing: 0.5, marginTop: 8, marginBottom: -5 }, artOptions: { flexDirection: 'row', gap: 8 }, artOption: { flex: 1, minHeight: 82, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 7 }, fieldLabel: { color: '#baa8ad', fontSize: 10, fontWeight: '800', letterSpacing: 0.5, marginTop: 8, marginBottom: -5 }, artOptions: { flexDirection: 'row', gap: 8 }, artOption: { flex: 1, minHeight: 82, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, quotaActions: { flexDirection: 'row', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

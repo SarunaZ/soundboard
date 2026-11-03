@@ -13,7 +13,7 @@ const allowedAppPlayFiles = new Set([
   'assets/stimyz/android-icon-monochrome.png',
   'assets/stimyz/stimmyz-logo-transparent.png',
 ]);
-const allowedAppPlayTrees = new Set(['src/ui', 'src/types', 'src/data', 'src/media', 'src/analytics', 'src/onboarding', 'plugins', 'modules-empty']);
+const allowedAppPlayTrees = new Set(['src/ui', 'src/types', 'src/data', 'src/media', 'src/monetization', 'src/onboarding', 'plugins', 'modules-empty']);
 const allowedDevLeaves = new Set([
   'app-client/src/audio/engine.ts',
   'app-client/src/audio/playbackState.ts',
@@ -32,6 +32,7 @@ const allowedRootFiles = new Set([
   'scripts/assert-play-gradle-security-versions.cjs', 'play-stage-inventory.json',
   '.yarn/patches/metro-npm-0.84.4-security.patch',
   '.yarn/patches/node-forge-npm-1.4.0-security.patch',
+  '.yarn/patches/deepmerge-npm-4.3.1-security.patch',
   'scripts/native-ffmpeg/build-android.sh',
   'scripts/native-ffmpeg/README.md',
   'scripts/native-ffmpeg/LICENSE',
@@ -40,6 +41,7 @@ const allowedRootFiles = new Set([
 const reviewedYarnPatches = new Map([
   ['.yarn/patches/metro-npm-0.84.4-security.patch', '37d98e433105f341e41c06972389b8f551e65ed7c85e9dee770c22493eb131f0'],
   ['.yarn/patches/node-forge-npm-1.4.0-security.patch', '61370a7c0f2ee74e29b3b60ee14a1645270f914b584f1f1c59d3e693cf736280'],
+  ['.yarn/patches/deepmerge-npm-4.3.1-security.patch', '48cd8388e2a4b8b2df2f2c2b261784d749c51498986530e44b3cf2132adce01d'],
 ]);
 export const allowedDeviceAudioModuleFiles = new Set([
   'app-play/play-native-modules/soundboard-device-audio/package.json',
@@ -59,6 +61,16 @@ export const allowedDeviceAudioModuleFiles = new Set([
   'app-play/play-native-modules/soundboard-device-audio/android/src/main/java/dev/sarunas/soundboard/deviceaudio/DeviceAudioCaptureService.kt',
   'app-play/play-native-modules/soundboard-device-audio/android/src/main/java/dev/sarunas/soundboard/deviceaudio/DeviceAudioConsentActivity.kt',
   'app-play/play-native-modules/soundboard-device-audio/android/src/main/java/dev/sarunas/soundboard/deviceaudio/SoundboardDeviceAudioModule.kt',
+]);
+export const allowedPlayBillingModuleFiles = new Set([
+  'app-play/play-native-modules/soundboard-play-billing/package.json',
+  'app-play/play-native-modules/soundboard-play-billing/index.js',
+  'app-play/play-native-modules/soundboard-play-billing/index.d.ts',
+  'app-play/play-native-modules/soundboard-play-billing/expo-module.config.json',
+  'app-play/play-native-modules/soundboard-play-billing/android/build.gradle',
+  'app-play/play-native-modules/soundboard-play-billing/android/src/main/java/dev/sarunas/soundboard/playbilling/SoundboardPlayBillingModule.kt',
+  'app-play/play-native-modules/soundboard-play-billing/android/src/main/java/dev/sarunas/soundboard/playbilling/BillingOfflineGracePolicy.kt',
+  'app-play/play-native-modules/soundboard-play-billing/android/src/test/java/dev/sarunas/soundboard/playbilling/BillingOfflineGracePolicyTest.kt',
 ]);
 const allowedWorkspaceManifests = new Map([
   ['shared/package.json', '@soundboard/shared'],
@@ -107,6 +119,7 @@ export function validateRecordingPermissionPolicy(appConfig) {
 export function isAllowedPath(relative) {
   const normalized = relative.replaceAll('\\', '/').replace(/^\.\//, '');
   if (allowedDeviceAudioModuleFiles.has(normalized)) return true;
+  if (allowedPlayBillingModuleFiles.has(normalized)) return true;
   if (allowedRootFiles.has(normalized)) return true;
   if (normalized.split('/').some((segment) => forbiddenSegments.has(segment))) return false;
   if (/(^|\/)\.env([^/]*$|\/)|\.(?:keystore|jks|pem|p12|pfx|key|mobileprovision)$/i.test(normalized)) return false;
@@ -215,8 +228,9 @@ export function verifyStage(root) {
   }
   const nativeModulesPath = path.join(root, 'app-play', 'play-native-modules');
   const nativeModuleFiles = collectFiles(nativeModulesPath).map(({ relative }) => `app-play/play-native-modules/${relative}`);
-  if (nativeModuleFiles.length !== allowedDeviceAudioModuleFiles.size || nativeModuleFiles.some((relative) => !allowedDeviceAudioModuleFiles.has(relative))) {
-    throw new Error('Play nativeModulesDir must contain only the exact device-audio module file allowlist.');
+  const nativeAllowlist = new Set([...allowedDeviceAudioModuleFiles, ...allowedPlayBillingModuleFiles]);
+  if (nativeModuleFiles.length !== nativeAllowlist.size || nativeModuleFiles.some((relative) => !nativeAllowlist.has(relative))) {
+    throw new Error('Play nativeModulesDir must contain only the exact device-audio and Play Billing module file allowlists.');
   }
   const rootPackagePath = path.join(root, 'package.json');
   const rootPackage = JSON.parse(fs.readFileSync(rootPackagePath, 'utf8'));

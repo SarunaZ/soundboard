@@ -1,0 +1,81 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -54,19 +54,23 @@ function mergeObject(target, source, options) {
+ 	var destination = {}
+ 	if (options.isMergeableObject(target)) {
+ 		getKeys(target).forEach(function(key) {
++			// Never invoke Object.prototype's __proto__ setter while copying a target.
++			if (key === '__proto__') return
+ 			destination[key] = cloneUnlessOtherwiseSpecified(target[key], options)
+ 		})
+ 	}
+ 	getKeys(source).forEach(function(key) {
++		// This key-name check covers null-prototype targets where the guard cannot.
++		if (key === '__proto__') return
+ 		if (propertyIsUnsafe(target, key)) {
+ 			return
+ 		}
+ 
+ 		if (propertyIsOnObject(target, key) && options.isMergeableObject(source[key])) {
+ 			destination[key] = getMergeFunction(key, options)(target[key], source[key], options)
+ 		} else {
+ 			destination[key] = cloneUnlessOtherwiseSpecified(source[key], options)
+ 		}
+ 	})
+ 	return destination
+ }
+diff --git a/dist/cjs.js b/dist/cjs.js
+--- a/dist/cjs.js
++++ b/dist/cjs.js
+@@ -79,19 +79,23 @@ function mergeObject(target, source, options) {
+ 	var destination = {};
+ 	if (options.isMergeableObject(target)) {
+ 		getKeys(target).forEach(function(key) {
++			// Never invoke Object.prototype's __proto__ setter while copying a target.
++			if (key === '__proto__') return
+ 			destination[key] = cloneUnlessOtherwiseSpecified(target[key], options);
+ 		});
+ 	}
+ 	getKeys(source).forEach(function(key) {
++		// This key-name check covers null-prototype targets where the guard cannot.
++		if (key === '__proto__') return
+ 		if (propertyIsUnsafe(target, key)) {
+ 			return
+ 		}
+ 
+ 		if (propertyIsOnObject(target, key) && options.isMergeableObject(source[key])) {
+ 			destination[key] = getMergeFunction(key, options)(target[key], source[key], options);
+ 		} else {
+ 			destination[key] = cloneUnlessOtherwiseSpecified(source[key], options);
+ 		}
+ 	});
+ 	return destination
+ }
+diff --git a/dist/umd.js b/dist/umd.js
+--- a/dist/umd.js
++++ b/dist/umd.js
+@@ -83,19 +83,23 @@ function mergeObject(target, source, options) {
+ 		var destination = {};
+ 		if (options.isMergeableObject(target)) {
+ 			getKeys(target).forEach(function(key) {
++				// Never invoke Object.prototype's __proto__ setter while copying a target.
++				if (key === '__proto__') return
+ 				destination[key] = cloneUnlessOtherwiseSpecified(target[key], options);
+ 			});
+ 		}
+ 		getKeys(source).forEach(function(key) {
++			// This key-name check covers null-prototype targets where the guard cannot.
++			if (key === '__proto__') return
+ 			if (propertyIsUnsafe(target, key)) {
+ 				return
+ 			}
+ 
+ 			if (propertyIsOnObject(target, key) && options.isMergeableObject(source[key])) {
+ 				destination[key] = getMergeFunction(key, options)(target[key], source[key], options);
+ 			} else {
+ 				destination[key] = cloneUnlessOtherwiseSpecified(source[key], options);
+ 			}
+ 		});
+ 		return destination
+ 	}

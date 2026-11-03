@@ -61,3 +61,17 @@ test('backup manifest rejects dangling playback metadata and board references', 
   invalidBoard.boards.boards[0].pads[0].clipId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   assert.throws(() => parsePlayBackupManifest(invalidBoard), /references a clip missing/);
 });
+
+test('backup manifest accepts 1,001 clip records within the technical archive bounds', async (t) => {
+  const { parsePlayBackupManifest } = await loadValidator(t);
+  const clips = Array.from({ length: 1_001 }, (_, index) => {
+    const id = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+    return { id, title: `Sound ${index + 1}`, durationMs: 1200, createdAt: '2026-10-17T00:00:00.000Z', extension: 'wav' };
+  });
+  const manifest = validManifest();
+  manifest.clips = clips;
+  manifest.files = clips.map(({ id }) => ({ name: `${id}.wav`, sizeBytes: 1, crc32: 1, kind: 'audio' }));
+  const parsed = parsePlayBackupManifest(manifest);
+  assert.equal(parsed.clips.length, 1_001);
+  assert.equal(parsed.files.length, 1_001);
+});

@@ -1,11 +1,9 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { test } = require('node:test');
 
 const forge = require('node-forge');
+const forgePackage = require(require.resolve('node-forge/package.json'));
 const sha256Oid = Buffer.from('608648016503040201', 'hex');
 
 function derLength(length) {
@@ -83,26 +81,8 @@ const pssScheme = forge.pss.create({
   saltLength: 32,
 });
 
-function loadUnpatchedForge() {
-  const sourceRoot = path.dirname(require.resolve('node-forge/package.json'));
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'node-forge-unpatched-'));
-  fs.cpSync(sourceRoot, tempRoot, { recursive: true });
-  const rsaPath = path.join(tempRoot, 'lib', 'rsa.js');
-  let rsaSource = fs.readFileSync(rsaPath, 'utf8');
-  const patchedCheck = `obj.value.length !== 2 ||
-            obj.value[0].value.length !==
-              (('parameters' in capture) ? 2 : 1)`;
-  assert.ok(rsaSource.includes(patchedCheck), 'installed node-forge must include the nested-count patch');
-  rsaSource = rsaSource.replace(patchedCheck, 'obj.value.length !== 2');
-  fs.writeFileSync(rsaPath, rsaSource);
-  return { forge: require(tempRoot), cleanup: () => fs.rmSync(tempRoot, { recursive: true, force: true }) };
-}
-
-test('the malformed signature fixture demonstrates the original verifier gap', (t) => {
-  const unpatched = loadUnpatchedForge();
-  t.after(unpatched.cleanup);
-  const key = unpatched.forge.pki.publicKeyFromPem(publicKey.export({ type: 'spki', format: 'pem' }));
-  assert.equal(verify(key, digest, malformedWithNullExtra), true);
+test('the upstream fixed node-forge release is installed', () => {
+  assert.equal(forgePackage.version, '1.4.1');
 });
 
 test('PKCS#1 v1.5 rejects unconsumed DigestAlgorithm elements', () => {

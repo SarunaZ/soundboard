@@ -1,0 +1,19 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'dev.sarunas.soundboard.playbilling'
+version = '1.0.0'
+
+android {
+  namespace "dev.sarunas.soundboard.playbilling"
+  defaultConfig {
+    minSdkVersion 24
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  implementation 'com.android.billingclient:billing:9.1.0'
+  testImplementation 'junit:junit:4.13.2'
+}

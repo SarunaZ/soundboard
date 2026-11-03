@@ -1,24 +1,26 @@
-import { useEffect, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View, findNodeHandle } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
 import { getClipPlaybackPreference, setClipPlaybackPreference, type ClipRepeat } from '../data/clipPlayback';
 import { PLAYBACK_BOOST_AVAILABLE } from '../media/playbackEngine';
 import { playbackGainFromControl } from '../media/playbackDsp';
 import { ActionButton, Panel } from './controls';
 import { Icon } from './Icons';
 import type { Theme } from './theme';
+import { textColorForBackground } from './contrast';
 
 const repeats: Array<{ value: ClipRepeat; label: string }> = [
   { value: 'once', label: 'Once' }, { value: 'loop', label: 'Loop' }, { value: 'three', label: '3 times' },
 ];
 
-export function ClipPlaybackOptionsModal({ visible, soundId, soundName, theme, onClose }: {
-  visible: boolean; soundId: string | null; soundName?: string; theme: Theme; onClose: () => void;
+export function ClipPlaybackOptionsModal({ visible, soundId, soundName, theme, isPro, onClose, onUpgrade }: {
+  visible: boolean; soundId: string | null; soundName?: string; theme: Theme; isPro: boolean; onClose: () => void; onUpgrade: () => void;
 }) {
   const [gain, setGain] = useState(1);
   const [repeat, setRepeat] = useState<ClipRepeat>('once');
   const [railWidth, setRailWidth] = useRailWidth();
   const [original, setOriginal] = useState<{ gain: number; repeat: ClipRepeat }>({ gain: 1, repeat: 'once' });
   const [edited, setEdited] = useState(false);
+  const heading = useRef<Text>(null);
   useEffect(() => {
     if (!visible || !soundId) return;
     try {
@@ -26,6 +28,11 @@ export function ClipPlaybackOptionsModal({ visible, soundId, soundName, theme, o
       setOriginal(saved); setGain(saved.gain); setRepeat(saved.repeat); setEdited(false);
     } catch (error) { Alert.alert('Could not read playback options', error instanceof Error ? error.message : 'Try again.'); onClose(); }
   }, [visible, soundId, onClose]);
+  useEffect(() => {
+    if (!visible || isPro) return;
+    const timer = setTimeout(() => { const tag = findNodeHandle(heading.current); if (tag) AccessibilityInfo.setAccessibilityFocus(tag); }, 100);
+    return () => clearTimeout(timer);
+  }, [visible, isPro, soundId]);
   const setAndSaveGain = (value: number) => {
     const next = Math.max(0, Math.min(PLAYBACK_BOOST_AVAILABLE ? 2 : 1, Math.round(value * 20) / 20));
     setGain(next); setEdited(true);
@@ -43,6 +50,27 @@ export function ClipPlaybackOptionsModal({ visible, soundId, soundName, theme, o
   const actualGain = playbackGainFromControl(gain, PLAYBACK_BOOST_AVAILABLE);
   const decibels = actualGain > 0 ? (20 * Math.log10(actualGain)).toFixed(2) : '−∞';
   const maximum = PLAYBACK_BOOST_AVAILABLE ? 200 : 100;
+  const mutedOnSurface = textColorForBackground(theme.muted, theme.text, [theme.surface]);
+  const mutedOnSurfaceAlt = textColorForBackground(theme.muted, theme.text, [theme.surfaceAlt]);
+  const accentOnSurface = textColorForBackground(theme.accent, theme.text, [theme.surface]);
+  const accentOnSurfaceAlt = textColorForBackground(theme.accent, theme.text, [theme.surfaceAlt]);
+  if (!isPro) return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} accessibilityViewIsModal>
+    <View style={styles.scrim}><Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close playback options" />
+      <Panel theme={theme} style={styles.panel}>
+       <ScrollView style={styles.lockedScroll} contentContainerStyle={styles.lockedContent} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <View style={[styles.soundIcon, { backgroundColor: theme.surfaceAlt }]}><Icon name="music" size={22} color={theme.accent} /></View>
+          <View style={{ flex: 1, minWidth: 0 }}><Text style={{ color: accentOnSurface, fontSize: 10, letterSpacing: 1.1, fontWeight: '900' }}>SOUND PLAYBACK</Text><Text ref={heading} accessibilityRole="header" style={{ color: theme.text, fontSize: 21, lineHeight: 26, fontWeight: '900', marginTop: 2 }}>{soundName || 'Sound'}</Text></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close playback options" onPress={onClose} style={styles.close}><Text style={{ color: theme.text, fontSize: 24 }}>×</Text></Pressable>
+        </View>
+        <View style={[styles.lockedRow, { backgroundColor: theme.surfaceAlt }]}><View style={{ flex: 1 }}><Text style={{ color: theme.text, fontWeight: '800' }}>Sound volume & boost</Text><Text style={{ color: mutedOnSurfaceAlt, fontSize: 11, marginTop: 3 }}>Adjust each clip independently</Text></View><Text style={{ color: accentOnSurfaceAlt, fontWeight: '900' }}>🔒 PRO</Text></View>
+        <View style={[styles.lockedRow, { backgroundColor: theme.surfaceAlt }]}><View style={{ flex: 1 }}><Text style={{ color: theme.text, fontWeight: '800' }}>Repeat & loop</Text><Text style={{ color: mutedOnSurfaceAlt, fontSize: 11, marginTop: 3 }}>Standard playback: play once</Text></View><Text style={{ color: accentOnSurfaceAlt, fontWeight: '900' }}>🔒 PRO</Text></View>
+        <Text style={{ color: mutedOnSurface, fontSize: 12, lineHeight: 17 }}>Your clip still plays normally. These optional controls are included with Stimmyz Pro.</Text>
+        <View style={styles.lockedActions}><ActionButton label="Unlock playback controls" onPress={onUpgrade} theme={theme} variant="primary" buttonStyle={styles.actionButton} /><ActionButton label="Keep standard playback" onPress={onClose} theme={theme} variant="secondary" buttonStyle={styles.actionButton} /></View>
+       </ScrollView>
+      </Panel>
+    </View>
+  </Modal>;
   return <Modal visible={visible} transparent animationType="fade" onRequestClose={cancel} accessibilityViewIsModal>
     <View style={styles.scrim}><Pressable style={StyleSheet.absoluteFill} onPress={cancel} accessibilityRole="button" accessibilityLabel="Close playback options" />
       <Panel theme={theme} style={styles.panel}>
@@ -96,5 +124,5 @@ function useRailWidth() {
 }
 
 const styles = StyleSheet.create({
-  scrim: { flex: 1, justifyContent: 'center', padding: 18, backgroundColor: 'rgba(0,0,0,0.62)' }, panel: { width: '100%', maxWidth: 440, maxHeight: '92%', alignSelf: 'center', gap: 12 }, content: { gap: 12 }, actions: { flexDirection: 'row', gap: 8 }, actionButton: { flex: 1, minWidth: 0, paddingHorizontal: 8 }, header: { flexDirection: 'row', alignItems: 'center', gap: 10 }, soundIcon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, close: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }, headingRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 32, gap: 8 }, sectionDivider: { height: StyleSheet.hairlineWidth, marginTop: 3 }, sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 10 }, step: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, rail: { height: 48, flex: 1, borderRadius: 24, justifyContent: 'center', overflow: 'visible' }, railFill: { position: 'absolute', left: 0, top: 20, height: 8, borderRadius: 4 }, thumb: { position: 'absolute', top: 13, marginLeft: -14, width: 28, height: 28, borderRadius: 14, borderWidth: 3 }, presets: { flexDirection: 'row', gap: 6 }, preset: { flex: 1, minWidth: 0, minHeight: 48, borderRadius: 12, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, repeats: { flexDirection: 'row', gap: 8 }, repeat: { flex: 1, minHeight: 48, borderRadius: 12, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  scrim: { flex: 1, justifyContent: 'center', padding: 18, backgroundColor: 'rgba(0,0,0,0.62)' }, panel: { width: '100%', maxWidth: 440, maxHeight: '92%', alignSelf: 'center', gap: 12 }, content: { gap: 12 }, lockedScroll: { flexGrow: 0, flexShrink: 1 }, lockedContent: { gap: 12 }, actions: { flexDirection: 'column', gap: 8 }, lockedActions: { flexDirection: 'column', gap: 8, paddingTop: 2 }, actionButton: { width: '100%', minWidth: 0, paddingHorizontal: 8 }, lockedRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 13, padding: 12 }, header: { flexDirection: 'row', alignItems: 'center', gap: 10 }, soundIcon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, close: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }, headingRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 32, gap: 8 }, sectionDivider: { height: StyleSheet.hairlineWidth, marginTop: 3 }, sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 10 }, step: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, rail: { height: 48, flex: 1, borderRadius: 24, justifyContent: 'center', overflow: 'visible' }, railFill: { position: 'absolute', left: 0, top: 20, height: 8, borderRadius: 4 }, thumb: { position: 'absolute', top: 13, marginLeft: -14, width: 28, height: 28, borderRadius: 14, borderWidth: 3 }, presets: { flexDirection: 'row', gap: 6 }, preset: { flex: 1, minWidth: 0, minHeight: 48, borderRadius: 12, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, repeats: { flexDirection: 'row', gap: 8 }, repeat: { flex: 1, minHeight: 48, borderRadius: 12, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
 });

@@ -2,8 +2,8 @@
 // Generate app-play's offline notices from an installed dependency tree.
 // Run from the isolated final install, for example:
 // node scripts/generate-play-notices.mjs /tmp/dependency-audit-work/app-play
-// The script deliberately reads package manifests and files from that tree;
-// it never infers or writes license prose.
+// JavaScript package data is read from that tree. The pinned Play Billing Maven
+// record below is based on its published POM and AAR-bundled notices.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -95,16 +95,38 @@ if (existsSync(ffmpegLicensePath)) records.push({
   buildNote: 'Locally rebuilt for this app with GPL components disabled and no external codec libraries. This is a modified local build.',
   texts: [{ file: 'scripts/native-ffmpeg/LICENSE', text: readFileSync(ffmpegLicensePath, 'utf8').replace(/\r\n/g, '\n').trim() }],
 });
+// Play Billing is a native Maven runtime dependency, so it is not present in the
+// app's JavaScript package graph. The 9.1.0 POM names the Android Software
+// Development Kit License (not Apache-2.0); its AAR ships third_party_licenses
+// files for the bundled third-party components. Native transitive dependencies
+// still require a final Gradle dependency report.
+const billingNoticeDir = join(repoRoot, 'app-play/src/data/billing-notices');
+const billingProvenance = JSON.parse(readFileSync(join(billingNoticeDir, 'provenance.json'), 'utf8'));
+const readBillingText = file => readFileSync(join(billingNoticeDir, file), 'utf8').replace(/\r\n/g, '\n').trim();
+records.push({
+  name: 'Google Play Billing Library', version: '9.1.0', category: 'native runtime dependency',
+  license: 'Android Software Development Kit License',
+  licenseUrl: 'https://developer.android.com/studio/terms.html',
+  source: 'https://dl.google.com/dl/android/maven2/com/android/billingclient/billing/9.1.0/billing-9.1.0.pom',
+  mavenCoordinate: 'com.android.billingclient:billing:9.1.0',
+  aarSha256: billingProvenance.aar.sha256,
+  bundledThirdPartyNotice: 'The corresponding AAR contains third_party_licenses.txt and third_party_licenses.json; both are included below. Review the final resolved Android Gradle dependency graph before release.',
+  texts: [
+    { file: 'billing-9.1.0.pom', text: readBillingText('billing-9.1.0.pom'), provenance: { url: billingProvenance.mavenRepository + 'billing-9.1.0.pom', sha256: billingProvenance.pom.sha256 } },
+    { file: 'third_party_licenses.txt', text: readBillingText('third_party_licenses.txt'), provenance: { url: billingProvenance.mavenRepository + 'billing-9.1.0.aar', sha256: billingProvenance.aar.sha256 } },
+    { file: 'third_party_licenses.json', text: readBillingText('third_party_licenses.json'), provenance: { url: billingProvenance.mavenRepository + 'billing-9.1.0.aar', sha256: billingProvenance.aar.sha256 } },
+  ],
+});
 records.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 graphEdges.sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.relationship.localeCompare(b.relationship));
 const graphSha256 = createHash('sha256').update(JSON.stringify(graphEdges)).digest('hex');
 const missingTexts = records.filter(record => record.texts.length === 0).map(({ name, version, license }) => ({ name, version, license }));
 const output = {
-  generatedFrom: 'FINAL isolated install dependency closure; dependencies, optionalDependencies, and installed peerDependencies',
+  generatedFrom: 'Installed JavaScript dependency closure plus explicitly recorded Play Billing Maven artifact and rebuilt FFmpeg runtime',
   packageCount: records.length,
   dependencyGraphSha256: graphSha256,
   dependencyEdgeCount: graphEdges.length,
-  scope: 'App Play JavaScript/runtime and Expo build dependency closure plus the separately built FFmpeg native runtime. This inventory does not complete Android native attribution review and is not a legal-compliance guarantee or source-distribution claim.',
+  scope: 'App Play JavaScript/runtime and Expo build dependency closure, explicitly recorded Play Billing Maven artifact, and separately built FFmpeg native runtime. This inventory does not complete native transitive Android attribution review and is not a legal-compliance guarantee or source-distribution claim.',
   missingTexts,
   packages: records,
 };

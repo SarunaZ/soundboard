@@ -8,7 +8,7 @@ import { parseBoardCollection } from '../data/boardModel.ts';
 import { loadClipPresentations, parsePresentations } from '../data/presentation.ts';
 import { loadClipPlaybackPreferences, parseClipPlaybackPreferences } from '../data/clipPlayback.ts';
 import { loadPlayPreferences, parsePlayPreferences } from '../data/preferences.ts';
-import { loadLocalClips, prepareImportedClips } from '../data/library.ts';
+import { loadLocalClips, prepareRestoredClips } from '../data/library.ts';
 import { padGradientForClipId } from '../data/padColors.ts';
 import { parseClipCatalog } from '../data/catalog.ts';
 import { hasPendingSnapshotTransaction, PLAY_LIBRARY_DIRECTORY, writeSnapshotTransaction } from '../data/snapshot.ts';
@@ -290,7 +290,7 @@ export async function exportPlayBackup(signal?: AbortSignal): Promise<PlayBackup
     artworkNames.add(presentation.artwork.fileName);
     expectedFiles.push({ name: presentation.artwork.fileName, file: sourceFile(presentation.artwork.fileName) });
   }
-  if (expectedFiles.length > 2_001) throw new Error('This Play backup contains too many files.');
+  if (expectedFiles.length > MAX_BACKUP_FILES) throw new Error('This Play backup contains too many files.');
   let total = 0;
   const files: BackupFileEntry[] = [];
   for (const { name, file } of expectedFiles) {
@@ -407,7 +407,7 @@ async function unpackZip(file: File, signal?: AbortSignal): Promise<{ manifest: 
         if (signature !== 0x02014b50) throw new Error('The Play backup ZIP has an invalid directory table.');
         const centralOffset = offset - 4;
         const remaining = file.size - offset;
-        if (remaining < 22 || remaining > 1_000_000) throw new Error('The Play backup ZIP directory is invalid.');
+        if (remaining < 22 || remaining > MAX_BACKUP_FILES * 128) throw new Error('The Play backup ZIP directory is invalid.');
         const tail = readExact(reader, remaining, 'ZIP directory');
         const endOffset = tail.length - 22;
         const end = new DataView(tail.buffer, tail.byteOffset + endOffset, 22);
@@ -515,6 +515,34 @@ function removeDocumentPickerCacheFile(uri: string): void {
   }
 }
 
+function snapshotFingerprint(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(snapshotFingerprint).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const row = value as Record<string, unknown>;
+    return `{${Object.keys(row).sort().map((key) => `${JSON.stringify(key)}:${snapshotFingerprint(row[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function assertRestoreSnapshotsUnchanged(expected: {
+  catalog: ReturnType<typeof parseClipCatalog>['clips'];
+  boards: ReturnType<typeof loadBoards>;
+  presentations: ReturnType<typeof loadClipPresentations>;
+  playback: ReturnType<typeof loadClipPlaybackPreferences>;
+  preferences: ReturnType<typeof loadPlayPreferences>;
+}): void {
+  const current = {
+    catalog: parseClipCatalog({ version: 1, clips: loadLocalClips() }).clips,
+    boards: loadBoards(),
+    presentations: loadClipPresentations(),
+    playback: loadClipPlaybackPreferences(),
+    preferences: loadPlayPreferences(),
+  };
+  if (snapshotFingerprint(current) !== snapshotFingerprint(expected)) {
+    throw new Error('Play data changed while the backup was being restored. Nothing was replaced; please retry the restore.');
+  }
+}
+
 /** Pick, validate, and merge a complete Play ZIP backup without replacing existing clips or boards. */
 export async function importPlayBackup(signal?: AbortSignal): Promise<PlayBackupImportResult | null> {
   abort(signal);
@@ -533,16 +561,25 @@ export async function importPlayBackup(signal?: AbortSignal): Promise<PlayBackup
   const currentBoards = loadBoards();
   const currentPresentations = loadClipPresentations();
   const currentPlayback = loadClipPlaybackPreferences();
+  const currentPreferences = loadPlayPreferences();
+  const originalSnapshots = {
+    catalog: parseClipCatalog({ version: 1, clips: existingClips }).clips,
+    boards: currentBoards,
+    presentations: currentPresentations,
+    playback: currentPlayback,
+    preferences: currentPreferences,
+  };
   const existing = {
-    clips: parseClipCatalog({ version: 1, clips: existingClips }).clips,
+    clips: originalSnapshots.catalog,
     boards: currentBoards, presentations: currentPresentations, playback: currentPlayback,
-    preferences: loadPlayPreferences(), importedClipIds: [],
+    preferences: currentPreferences, importedClipIds: [],
   };
   const merged = mergePlayBackup(existing, manifest);
-  const prepared = prepareImportedClips(merged.clips.filter((clip) => merged.importedClipIds.includes(clip.id)));
+  const prepared = prepareRestoredClips(merged.clips.filter((clip) => merged.importedClipIds.includes(clip.id)));
   const existingArtworkNames = new Set(Object.values(currentPresentations).map((entry) => entry.artwork?.fileName).filter((name): name is string => Boolean(name)));
   const copied: File[] = [];
   const copiedArtwork: File[] = [];
+  let restoreTransactionStarted = false;
   try {
     PLAY_LIBRARY_DIRECTORY.create({ intermediates: true, idempotent: true });
     ARTWORK_DIRECTORY.create({ intermediates: true, idempotent: true });
@@ -564,7 +601,9 @@ export async function importPlayBackup(signal?: AbortSignal): Promise<PlayBackup
       if (entry.kind === 'audio') copied.push(target); else copiedArtwork.push(target);
     }
     abort(signal);
+    assertRestoreSnapshotsUnchanged(originalSnapshots);
     const nextCatalog = parseClipCatalog({ version: 1, clips: [...existing.clips, ...prepared.entries] });
+    restoreTransactionStarted = true;
     writeSnapshotTransaction([
       { name: 'boards.json', value: merged.boards, parse: parseBoardCollection },
       { name: 'presentation.json', value: { version: 1, clips: merged.presentations }, parse: parsePresentations },
@@ -573,11 +612,12 @@ export async function importPlayBackup(signal?: AbortSignal): Promise<PlayBackup
       { name: 'catalog.json', value: nextCatalog, parse: parseClipCatalog },
     ]);
     try { stage.delete(); } catch { /* cache cleanup does not affect a committed restore */ }
-    return { imported: prepared.entries.length, skipped: manifest.clips.length - prepared.entries.length, boardsAdded: merged.boards.boards.length - currentBoards.boards.length };
+    const existingBoardIds = new Set(currentBoards.boards.map(({ id }) => id));
+    return { imported: prepared.entries.length, skipped: manifest.clips.length - prepared.entries.length, boardsAdded: merged.boards.boards.filter(({ id }) => !existingBoardIds.has(id)).length };
   } catch (error) {
     // Once the transaction journal is durable, recovery owns these copied files
     // and will roll all metadata forward before any store can be read.
-    if (!hasPendingSnapshotTransaction()) {
+    if (!(restoreTransactionStarted && hasPendingSnapshotTransaction())) {
       for (const file of [...copied, ...copiedArtwork]) {
         try { if (file.exists) file.delete(); } catch { /* preserve the primary import error */ }
       }

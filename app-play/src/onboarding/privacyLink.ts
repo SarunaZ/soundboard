@@ -1,5 +1,5 @@
 import { Linking } from 'react-native';
-import { PRIVACY_POLICY_URL } from './privacy.ts';
+export const PRIVACY_POLICY_URL = 'https://stimmyz.app/privacy/';
 
 /** Open directly; Android package visibility can make canOpenURL return false for valid browser handlers. */
 export async function openPrivacyPolicy(): Promise<boolean> {

@@ -22,8 +22,10 @@ async function harness(t) {
   await writeFile(fsPath, fsStub);
   const fsUrl = pathToFileURL(fsPath).href;
   const fakeArtworkPath = join(temp, 'fake-artwork.mjs');
+  const quotaPath = join(temp, 'fake-limits.mjs');
+  await writeFile(quotaPath, `export const FREE_LIMITS=Object.freeze({padPlacements:50,boards:3,librarySounds:100});let pro=false;export function setTestPro(value){pro=value}export class QuotaExceededError extends Error{constructor(kind,current,next,limit){super(kind==='advancedPlayback'?'Advanced playback settings require Stimmyz Pro.':\`Free \${kind} limit is \${limit}.\`);this.name='QuotaExceededError';this.kind=kind;this.current=current;this.next=next;this.limit=limit}}export function assertNetNewCapacity(kind,current,next){if(pro)return;if(kind==='advancedPlayback'){if(next>current)throw new QuotaExceededError(kind,current,next,null);return}const limit=FREE_LIMITS[kind];if(next>current&&next>limit)throw new QuotaExceededError(kind,current,next,limit)}export function getEffectivePlaybackPreference(stored){return pro?{...stored}:{gain:1,repeat:'once'}}`);
   await writeFile(fakeArtworkPath, `import{File,Directory,Paths}from'${fsUrl}';export function resolveArtworkUri(art){if(!art)return undefined;const f=new File(new Directory(Paths.document,'play-library'),'artwork',art.fileName);return f.exists&&f.size>0?f.uri:undefined}export function deleteOwnedArtwork(art,referenced){const f=new File(new Directory(Paths.document,'play-library'),'artwork',art.fileName);if(f.exists&&!referenced(art.fileName))f.delete()}export function pruneOwnedArtwork(referenced){const d=new Directory(new Directory(Paths.document,'play-library'),'artwork');for(const f of d.list()){if(f instanceof File&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.jpg$/i.test(f.name)&&!referenced(f.name))f.delete()}}`);
-  const files = ['snapshot.ts', 'protocol.ts', 'boardModel.ts', 'boards.ts', 'presentation.ts', 'preferences.ts', 'clipPlayback.ts', 'padColors.ts', 'library.ts'];
+  const files = ['snapshot.ts', 'protocol.ts', 'catalog.ts', 'boardModel.ts', 'boards.ts', 'presentation.ts', 'preferences.ts', 'clipPlayback.ts', 'padColors.ts', 'library.ts'];
   const sources = {};
   for (const name of files) sources[name] = await readFile(join(appPlayRoot, 'src/data', name), 'utf8');
   const devCatalog = pathToFileURL(join(appClientRoot, 'src/editor/catalog.ts')).href;
@@ -31,13 +33,14 @@ async function harness(t) {
   const replacements = {
     'snapshot.ts': [["from 'expo-file-system'", `from '${fsUrl}'`]],
     'protocol.ts': [],
-    'boardModel.ts': [["from '../../../app-client/src/limits.ts'", `from '${devLimits}'`], ["from './catalog.ts'", `from '${devCatalog}'`], ["from './protocol.ts'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`]],
-    'boards.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './boardModel.ts'", `from '${pathToFileURL(join(temp, 'boardModel.ts')).href}'`]],
+    'catalog.ts': [],
+    'boardModel.ts': [["from './catalog.ts'", `from '${pathToFileURL(join(temp, 'catalog.ts')).href}'`], ["from './protocol.ts'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`]],
+    'boards.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from '../monetization/limits.ts'", `from '${pathToFileURL(quotaPath).href}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './boardModel.ts'", `from '${pathToFileURL(join(temp, 'boardModel.ts')).href}'`]],
     'presentation.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './protocol.ts'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`]],
     'preferences.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`]],
-    'clipPlayback.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './protocol.ts'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`]],
+    'clipPlayback.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from '../monetization/limits.ts'", `from '${pathToFileURL(quotaPath).href}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './protocol.ts'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`]],
     'padColors.ts': [],
-    'library.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from '../../../app-client/src/limits.ts'", `from '${devLimits}'`], ["from './catalog'", `from '${devCatalog}'`], ["from './protocol'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './boards.ts'", `from '${pathToFileURL(join(temp, 'boards.ts')).href}'`], ["from './presentation.ts'", `from '${pathToFileURL(join(temp, 'presentation.ts')).href}'`], ["from './clipPlayback.ts'", `from '${pathToFileURL(join(temp, 'clipPlayback.ts')).href}'`], ["from './preferences.ts'", `from '${pathToFileURL(join(temp, 'preferences.ts')).href}'`], ["from './padColors.ts'", `from '${pathToFileURL(join(temp, 'padColors.ts')).href}'`], ["from '../media/artwork.ts'", `from '${pathToFileURL(fakeArtworkPath).href}'`]],
+    'library.ts': [["from 'expo-file-system'", `from '${fsUrl}'`], ["from '../monetization/limits.ts'", `from '${pathToFileURL(quotaPath).href}'`], ["from './catalog'", `from '${pathToFileURL(join(temp, 'catalog.ts')).href}'`], ["from './protocol'", `from '${pathToFileURL(join(temp, 'protocol.ts')).href}'`], ["from './snapshot.ts'", `from '${pathToFileURL(join(temp, 'snapshot.ts')).href}'`], ["from './boards.ts'", `from '${pathToFileURL(join(temp, 'boards.ts')).href}'`], ["from './presentation.ts'", `from '${pathToFileURL(join(temp, 'presentation.ts')).href}'`], ["from './clipPlayback.ts'", `from '${pathToFileURL(join(temp, 'clipPlayback.ts')).href}'`], ["from './preferences.ts'", `from '${pathToFileURL(join(temp, 'preferences.ts')).href}'`], ["from './padColors.ts'", `from '${pathToFileURL(join(temp, 'padColors.ts')).href}'`], ["from '../media/artwork.ts'", `from '${pathToFileURL(fakeArtworkPath).href}'`]],
   };
   for (const name of files) {
     let source = sources[name];
@@ -54,13 +57,79 @@ async function harness(t) {
         import(pathToFileURL(join(temp, 'clipPlayback.ts')).href),
       ]);
       const presentation = await import(pathToFileURL(join(temp, 'presentation.ts')).href);
-      return { library, boards, preferences, presentation, clipPlayback };
+      const quota = await import(pathToFileURL(quotaPath).href);
+      return { library, boards, preferences, presentation, clipPlayback, quota };
     },
   };
 }
 
 const clip = (id, title = 'Test sound') => ({ id, title, durationMs: 1200, createdAt: '2026-10-17T00:00:00.000Z', extension: 'wav' });
 const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+test('Free capacity checks allow replacements and enforce the global placement boundary', async (t) => {
+  const h = await harness(t);
+  const { boards, quota } = await h.load();
+  quota.setTestPro(false);
+  let state = boards.loadBoards();
+  const boardId = state.activeBoardId;
+  const repeatedClipId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  for (let index = 0; index < 50; index += 1) state = boards.addClipToBoard(repeatedClipId, boardId);
+  assert.equal(state.boards[0].pads.filter((pad) => pad.clipId !== null).length, 50);
+  assert.throws(() => boards.addClipToBoard(repeatedClipId, boardId), (error) => error.name === 'QuotaExceededError' && error.kind === 'padPlacements');
+  assert.equal(boards.addClipToBoard('cccccccc-cccc-4ccc-8ccc-cccccccccccc', boardId, state.boards[0].pads[0].id).boards[0].pads[0].clipId, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+});
+
+test('Free board and unique library limits reject only net-new records; Pro has no product cap', async (t) => {
+  const h = await harness(t);
+  const { library, boards, quota } = await h.load();
+  quota.setTestPro(false);
+  boards.createBoard('Second');
+  boards.createBoard('Third');
+  assert.throws(() => boards.createBoard('Fourth'), (error) => error.name === 'QuotaExceededError' && error.kind === 'boards');
+
+  for (let index = 0; index < 100; index += 1) {
+    const clipId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+    h.state.files.set(`file:///documents/play-library/${clipId}.wav`, 'audio');
+    library.commitImportedClip(clip(clipId));
+  }
+  const overLimitId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  h.state.files.set(`file:///documents/play-library/${overLimitId}.wav`, 'audio');
+  assert.throws(() => library.commitImportedClip(clip(overLimitId)), (error) => error.name === 'QuotaExceededError' && error.kind === 'librarySounds');
+
+  quota.setTestPro(true);
+  library.commitImportedClip(clip(overLimitId));
+  assert.equal(library.loadLocalClips().length, 101);
+  quota.setTestPro(false);
+  library.renameLocalClip(overLimitId, 'Updated while Free');
+  assert.equal(library.loadLocalClips().find(({ id }) => id === overLimitId).title, 'Updated while Free');
+  library.deleteLocalClip(overLimitId);
+  assert.equal(library.loadLocalClips().length, 100);
+});
+
+test('Play persistence retains more than 100 boards and 1,000 pad slots under Pro', async (t) => {
+  const h = await harness(t);
+  const { boards, quota } = await h.load();
+  quota.setTestPro(true);
+  let state = boards.loadBoards();
+  for (let index = 0; index < 100; index += 1) state = boards.createBoard(`Board ${index + 2}`) && boards.loadBoards();
+  assert.equal(state.boards.length, 101);
+  const pads = Array.from({ length: 1_001 }, (_, index) => ({ id: `eeeeeeee-eeee-4eee-8eee-${String(index + 1).padStart(12, '0')}`, clipId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }));
+  state = { ...state, boards: state.boards.map((board, index) => index === 0 ? { ...board, pads } : board) };
+  boards.saveBoards(state);
+  assert.equal(boards.loadBoards().boards[0].pads.length, 1_001);
+  assert.equal(boards.loadBoards().boards[0].pads.filter(({ clipId }) => clipId !== null).length, 1_001);
+});
+
+test('legacy default board name migrates once while user names and stable ID are retained', async (t) => {
+  const h = await harness(t);
+  const { boards } = await h.load();
+  const legacy = { version: 1, activeBoardId: '00000000-0000-4000-8000-000000000001', boards: [{ ...boards.loadBoards().boards[0], name: 'Main' }] };
+  h.state.files.set('file:///documents/play-library/boards.json', JSON.stringify(legacy));
+  assert.equal(boards.loadBoards().boards[0].name, 'Main Stage');
+  assert.equal(boards.loadBoards().boards[0].id, legacy.activeBoardId);
+  boards.renameBoard(legacy.activeBoardId, 'My Main');
+  assert.equal(boards.loadBoards().boards[0].name, 'My Main');
+});
 
 test('first-write process death recovers a complete staged board snapshot without replacing a valid backup', async (t) => {
   const h = await harness(t);
@@ -181,7 +250,8 @@ test('catalog commits and renames are durable and use the Play-only directory', 
 
 test('deleting a clip also removes its playback preferences', async (t) => {
   const h = await harness(t);
-  const { library, clipPlayback } = await h.load();
+  const { library, clipPlayback, quota } = await h.load();
+  quota.setTestPro(true);
   h.state.files.set(`file:///documents/play-library/${id}.wav`, 'RIFF fixture');
   library.commitImportedClip(clip(id));
   clipPlayback.setClipPlaybackPreference(id, { gain: 1.5, repeat: 'loop' });
@@ -189,6 +259,36 @@ test('deleting a clip also removes its playback preferences', async (t) => {
   library.deleteLocalClip(id);
   assert.deepEqual(clipPlayback.loadClipPlaybackPreferences(), {});
   assert.deepEqual(clipPlayback.getClipPlaybackPreference(id), { gain: 1, repeat: 'once' });
+});
+
+test('Free advanced playback edits are rejected while restored Pro settings remain stored', async (t) => {
+  const h = await harness(t);
+  const { clipPlayback, quota } = await h.load();
+  quota.setTestPro(false);
+  assert.throws(() => clipPlayback.setClipPlaybackPreference(id, { gain: 1.5 }), (error) => error.name === 'QuotaExceededError' && error.kind === 'advancedPlayback');
+  h.state.files.set('file:///documents/play-library/clip-playback.json', JSON.stringify({ version: 1, clips: { [id]: { gain: 1.5, repeat: 'loop' } } }));
+  assert.deepEqual(clipPlayback.getClipPlaybackPreference(id), { gain: 1.5, repeat: 'loop' });
+  assert.deepEqual(clipPlayback.getEffectiveClipPlaybackPreference(id), { gain: 1, repeat: 'once' });
+  quota.setTestPro(true);
+  assert.deepEqual(clipPlayback.getEffectiveClipPlaybackPreference(id), { gain: 1.5, repeat: 'loop' });
+});
+
+test('concurrent prepared imports recheck the persisted unique-sound count at commit', async (t) => {
+  const h = await harness(t);
+  const { library, quota } = await h.load();
+  quota.setTestPro(false);
+  const existing = Array.from({ length: 99 }, (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+  h.state.files.set('file:///documents/play-library/catalog.json', JSON.stringify({ version: 1, clips: existing.map((clipId) => clip(clipId)) }));
+  const firstId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const secondId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const first = library.prepareImportedClips([clip(firstId)]);
+  const second = library.prepareImportedClips([clip(secondId)]);
+  h.state.files.set(`file:///documents/play-library/${firstId}.wav`, 'first');
+  h.state.files.set(`file:///documents/play-library/${secondId}.wav`, 'second');
+  library.commitImportedClips(first);
+  assert.throws(() => library.commitImportedClips(second), (error) => error.name === 'QuotaExceededError' && error.kind === 'librarySounds');
+  assert.equal(library.loadLocalClips().length, 100);
+  assert.equal(h.state.files.has(`file:///documents/play-library/${secondId}.wav`), false, 'startup orphan cleanup removes the rejected transfer file');
 });
 
 test('sequential metadata transactions use a fresh staging handle after moveSync mutates its URI', async (t) => {
@@ -233,17 +333,83 @@ test('folder batch appends in manifest order, skips UUID duplicates, and preserv
   assert.deepEqual(library.loadLocalClips().map((entry) => entry.title), ['Existing', 'Second', 'Third']);
 });
 
-test('folder batch checks total capacity before writing and protects orphan destination files', async (t) => {
+test('v2 folder batch commits boards, catalog, colors, and color cursor in one snapshot transaction', async (t) => {
   const h = await harness(t);
-  const { library } = await h.load();
+  const { library, boards, preferences, presentation } = await h.load();
+  const addedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const prepared = library.prepareImportedClips([clip(addedId, 'Imported')]);
+  h.state.files.set(`file:///documents/play-library/${addedId}.wav`, 'audio');
+  const importedBoards = {
+    version: 1,
+    activeBoardId: addedId,
+    boards: [{ id: addedId, name: 'Restored board', pads: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', clipId: addedId, label: 'Saved label', color: '#123456' }], pageIndex: 1, grid: '3x4', navigation: 'scroll', scrollbarSide: 'left', allowOverlap: true }],
+  };
+
+  library.commitImportedClips(prepared, { boards: importedBoards, expectedBoards: boards.loadBoards() });
+
+  assert.deepEqual(boards.loadBoards(), importedBoards);
+  assert.deepEqual(library.loadLocalClips().map(({ id: clipId }) => clipId), [addedId]);
+  assert.equal(presentation.loadClipPresentations()[addedId].colorIndex, 15);
+  assert.equal(preferences.loadPlayPreferences().nextPadColorIndex, 16);
+  assert.equal(h.state.files.has('file:///documents/play-library/snapshot-transaction.json'), false);
+});
+
+test('interrupted v2 folder transaction retains copied audio and replays every metadata snapshot', async (t) => {
+  const h = await harness(t);
+  const { library, boards, preferences, presentation } = await h.load();
+  const importedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const prepared = library.prepareImportedClips([clip(importedId, 'Recovered import')]);
+  const audioUri = `file:///documents/play-library/${importedId}.wav`;
+  h.state.files.set(audioUri, 'audio');
+  const importedBoards = {
+    version: 1,
+    activeBoardId: importedId,
+    boards: [{ id: importedId, name: 'Recovered board', pads: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', clipId: importedId, label: 'Restored label', color: '#123456' }], pageIndex: 2, grid: '3x4', navigation: 'scroll', scrollbarSide: 'left', allowOverlap: true }],
+  };
+  const expectedBoards = boards.loadBoards();
+  h.state.failMoveTo = 'file:///documents/play-library/catalog.json';
+
+  assert.throws(() => library.commitImportedClips(prepared, { boards: importedBoards, expectedBoards }), /Simulated move failure/);
+  assert.equal(h.state.files.has('file:///documents/play-library/snapshot-transaction.json'), true);
+  assert.equal(h.state.files.has(audioUri), true, 'audio remains available to the durable transaction journal');
+
+  h.state.failMoveTo = null;
+  assert.deepEqual(boards.loadBoards(), importedBoards, 'reading boards replays the complete pending transaction');
+  assert.deepEqual(library.loadLocalClips().map(({ id: clipId }) => clipId), [importedId]);
+  assert.equal(presentation.loadClipPresentations()[importedId].colorIndex, 15);
+  assert.equal(preferences.loadPlayPreferences().nextPadColorIndex, 16);
+  assert.equal(h.state.files.has('file:///documents/play-library/snapshot-transaction.json'), false);
+});
+
+test('Play accepts more than the legacy Dev item count under Pro and protects orphan destination files', async (t) => {
+  const h = await harness(t);
+  const { library, quota } = await h.load();
+  quota.setTestPro(true);
   const ids = Array.from({ length: 1000 }, (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
   const catalog = { version: 1, clips: ids.map((clipId) => clip(clipId, `Sound ${clipId}`)) };
   h.state.files.set('file:///documents/play-library/catalog.json', JSON.stringify(catalog));
-  assert.throws(() => library.prepareImportedClips([clip('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'Extra')]), /up to 1000/);
+  assert.equal(library.prepareImportedClips([clip('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'Extra')]).entries.length, 1);
   const orphanId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
   h.state.files.set(`file:///documents/play-library/${orphanId}.wav`, 'orphan bytes');
   h.state.files.set('file:///documents/play-library/catalog.json', JSON.stringify({ version: 1, clips: [] }));
   assert.throws(() => library.prepareImportedClips([clip(orphanId, 'Orphan collision')]), /already exists/);
+  assert.equal(h.state.files.get(`file:///documents/play-library/${orphanId}.wav`), 'orphan bytes');
+});
+
+test('manual restore preparation bypasses Free capacity but keeps destination collision checks', async (t) => {
+  const h = await harness(t);
+  const { library, quota } = await h.load();
+  quota.setTestPro(false);
+  const ids = Array.from({ length: 100 }, (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+  h.state.files.set('file:///documents/play-library/catalog.json', JSON.stringify({ version: 1, clips: ids.map((clipId) => clip(clipId)) }));
+
+  const restoredId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  assert.throws(() => library.prepareImportedClips([clip(restoredId)]), (error) => error.name === 'QuotaExceededError' && error.kind === 'librarySounds');
+  assert.equal(library.prepareRestoredClips([clip(restoredId)]).entries.length, 1);
+
+  const orphanId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  h.state.files.set(`file:///documents/play-library/${orphanId}.wav`, 'orphan bytes');
+  assert.throws(() => library.prepareRestoredClips([clip(orphanId)]), /already exists/);
   assert.equal(h.state.files.get(`file:///documents/play-library/${orphanId}.wav`), 'orphan bytes');
 });
 
@@ -501,7 +667,8 @@ test('catalog reads a valid backup after primary corruption and never resets whe
 test('interrupted clip deletion replays all metadata before removing media on the next read', async (t) => {
   for (const boundary of ['boards.json', 'presentation.json', 'clip-playback.json', 'catalog.json']) {
     const h = await harness(t);
-    const { library, boards, presentation, clipPlayback } = await h.load();
+    const { library, boards, presentation, clipPlayback, quota } = await h.load();
+    quota.setTestPro(true);
     const board = boards.loadBoards().boards[0];
     const fileUri = `file:///documents/play-library/${id}.wav`;
     h.state.files.set(fileUri, 'audio');

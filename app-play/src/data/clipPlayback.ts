@@ -2,6 +2,7 @@ import { File } from 'expo-file-system';
 
 import { emptyOrRecoveredSnapshot, PLAY_LIBRARY_DIRECTORY, registerSnapshotParser, writeSnapshot } from './snapshot.ts';
 import { isUuid } from './protocol.ts';
+import { assertNetNewCapacity, getEffectivePlaybackPreference } from '../monetization/limits.ts';
 
 export type ClipRepeat = 'once' | 'loop' | 'three';
 export interface ClipPlaybackPreference { gain: number; repeat: ClipRepeat }
@@ -41,10 +42,17 @@ export function getClipPlaybackPreference(soundId: string): ClipPlaybackPreferen
   return loadClipPlaybackPreferences()[soundId] ?? { ...DEFAULT_PREFERENCE };
 }
 
+/** Stored Pro values remain intact, while Free playback uses standard defaults. */
+export function getEffectiveClipPlaybackPreference(soundId: string): ClipPlaybackPreference {
+  return getEffectivePlaybackPreference(getClipPlaybackPreference(soundId));
+}
+
 export function setClipPlaybackPreference(soundId: string, patch: Partial<ClipPlaybackPreference>): ClipPlaybackPreference {
   if (!isUuid(soundId)) throw new Error('Invalid local clip ID.');
   const clips = loadClipPlaybackPreferences();
   const preference = { ...(clips[soundId] ?? DEFAULT_PREFERENCE), ...patch };
+  const current = clips[soundId] ?? DEFAULT_PREFERENCE;
+  if (preference.gain !== current.gain || preference.repeat !== current.repeat) assertNetNewCapacity('advancedPlayback', 0, 1);
   const validated = parseClipPlaybackPreferences({ version: 1, clips: { [soundId]: preference } })[soundId]!;
   writeSnapshot({ version: 1, clips: { ...clips, [soundId]: validated } }, parseSnapshot, PREFERENCES_FILE, BACKUP_FILE, nextFile());
   return validated;

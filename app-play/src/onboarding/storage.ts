@@ -24,7 +24,7 @@ export interface OnboardingFileSystem {
   Paths: { document: unknown };
 }
 
-/** Kept separate from play-library, preferences, backups and analytics consent. */
+/** Completion is kept separate from the play-library, preferences and backups. */
 export function createOnboardingStorage(fileSystem: OnboardingFileSystem): OnboardingStorage {
   const { Directory, File, Paths } = fileSystem;
   const directory = new Directory(Paths.document, 'play-onboarding');

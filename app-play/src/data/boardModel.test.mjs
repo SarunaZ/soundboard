@@ -25,7 +25,7 @@ test('Play begins with one stable empty Main board and explicitly empty pads', (
   const initial = emptyBoardCollection();
   assert.equal(initial.boards.length, 1);
   assert.equal(initial.activeBoardId, initial.boards[0].id);
-  assert.equal(initial.boards[0].name, 'Main');
+  assert.equal(initial.boards[0].name, 'Main Stage');
   assert.deepEqual({ grid: initial.boards[0].grid, navigation: initial.boards[0].navigation, scrollbarSide: initial.boards[0].scrollbarSide, allowOverlap: initial.boards[0].allowOverlap }, { grid: '4x4', navigation: 'pages', scrollbarSide: 'right', allowOverlap: false });
   assert.equal(initial.boards[0].pads.length, 16);
   assert.ok(initial.boards[0].pads.every((pad) => pad.clipId === null));
@@ -111,7 +111,7 @@ test('renaming a board trims its name while preserving pads, preferences, other 
   assert.deepEqual(roundTrip.boards[0].pads, state.boards[0].pads);
   assert.deepEqual({ grid: roundTrip.boards[0].grid, navigation: roundTrip.boards[0].navigation, allowOverlap: roundTrip.boards[0].allowOverlap }, { grid: '3x4', navigation: 'scroll', allowOverlap: true });
   assert.deepEqual(roundTrip.boards[1], beforeOtherBoard);
-  assert.equal(state.boards[0].name, 'Main', 'renaming leaves the input collection unchanged');
+  assert.equal(state.boards[0].name, 'Main Stage', 'renaming leaves the input collection unchanged');
 });
 
 test('board rename rejects blank, overlong, and missing board names without changing input', () => {
@@ -134,9 +134,9 @@ test('board deletion removes only the selected board, retains clips, and selects
   assert.equal(deletedActive.activeBoardId, firstId);
   assert.equal(deletedActive.boards[0].pads[0].clipId, clipA);
   assert.equal(activeSecond.boards.length, 2, 'deletion does not mutate the input');
-  assert.throws(() => deleteBoardModel(deletedActive, firstId), /at least one board/);
+  assert.throws(() => deleteBoardModel(deletedActive, firstId), /Keep the default board/);
   assert.throws(() => deleteBoardModel(state, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'), /board no longer exists/);
-  assert.deepEqual(deleteBoardModel(state, firstId).boards.map(({ id }) => id), [secondId]);
+  assert.throws(() => deleteBoardModel(state, firstId), /Keep the default board/);
 });
 
 test('board reorder moves complete records, persists order, and keeps active selection stable', () => {

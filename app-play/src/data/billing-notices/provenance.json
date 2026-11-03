@@ -1,0 +1,29 @@
+{
+  "artifact": "com.android.billingclient:billing:9.1.0",
+  "retrievedAt": "2026-11-02",
+  "mavenRepository": "https://dl.google.com/dl/android/maven2/com/android/billingclient/billing/9.1.0/",
+  "pom": {
+    "file": "billing-9.1.0.pom",
+    "sha256": "99B89F5001A3DF1971E5C5B8C3742F1C5197848A64C8105BBC81B4FA6299A545"
+  },
+  "aar": {
+    "file": "billing-9.1.0.aar",
+    "sha256": "D28286D4E4C18725510980DE01211D9B72501E7146D96817FA0C9999AF9B0D22",
+    "retainedBinary": false,
+    "extractedFiles": [
+      {
+        "file": "third_party_licenses.txt",
+        "sha256": "C3F2BD185ED538FD885940ED40EA18F7CAF7202CBC28ECDFF2BE9B6F123C0E27"
+      },
+      {
+        "file": "third_party_licenses.json",
+        "sha256": "24CC3013B45A588136EEE31A2B2252DB279D74D1874C9E728E36D2ECF6F71240"
+      }
+    ]
+  },
+  "pomLicense": {
+    "name": "Android Software Development Kit License",
+    "url": "https://developer.android.com/studio/terms.html"
+  },
+  "method": "Fetched directly from Google Maven. The AAR was inspected as a ZIP, its bundled third_party_licenses.txt and third_party_licenses.json were extracted byte-for-byte, and the temporary AAR download was removed."
+}

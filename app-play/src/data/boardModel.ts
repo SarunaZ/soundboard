@@ -1,8 +1,6 @@
-import { MAX_SOUNDBITES } from '../../../app-client/src/limits.ts';
 import { generatedClipId, normalizeClipTitle } from './catalog.ts';
 import { isUuid } from './protocol.ts';
 
-export const MAX_PLAY_BOARDS = 100;
 export const MAX_BOARD_NAME_LENGTH = 40;
 const EMPTY_BOARD_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -40,7 +38,7 @@ function initialPads(count = 16): BoardPad[] {
 }
 
 export function emptyBoardCollection(): BoardCollection {
-  const board: Board = { id: EMPTY_BOARD_ID, name: 'Main', pads: initialPads(), pageIndex: 0, grid: '4x4', navigation: 'pages', scrollbarSide: 'right', allowOverlap: false };
+  const board: Board = { id: EMPTY_BOARD_ID, name: 'Main Stage', pads: initialPads(), pageIndex: 0, grid: '4x4', navigation: 'pages', scrollbarSide: 'right', allowOverlap: false };
   return { version: 1, activeBoardId: board.id, boards: [board] };
 }
 
@@ -75,14 +73,14 @@ function parsePad(value: unknown, boardIndex: number, padIndex: number): BoardPa
 export function parseBoardCollection(value: unknown): BoardCollection {
   if (!value || typeof value !== 'object') throw new Error('The Play board collection is unreadable.');
   const row = value as Record<string, unknown>;
-  if (row.version !== 1 || !Array.isArray(row.boards) || row.boards.length < 1 || row.boards.length > MAX_PLAY_BOARDS) {
+  if (row.version !== 1 || !Array.isArray(row.boards) || row.boards.length < 1) {
     throw new Error('The Play board collection has an unsupported format.');
   }
   const boards = row.boards.map((value, boardIndex): Board => {
     if (!value || typeof value !== 'object') throw new Error(`Board ${boardIndex + 1} is invalid.`);
     const board = value as Record<string, unknown>;
     if (!isUuid(board.id) || typeof board.name !== 'string' || !board.name.trim() || board.name.length > MAX_BOARD_NAME_LENGTH ||
-        !Array.isArray(board.pads) || board.pads.length > MAX_SOUNDBITES) {
+        !Array.isArray(board.pads)) {
       throw new Error(`Board ${boardIndex + 1} is invalid.`);
     }
     const pads = board.pads.map((pad, padIndex) => parsePad(pad, boardIndex, padIndex));
@@ -96,7 +94,7 @@ export function parseBoardCollection(value: unknown): BoardCollection {
     if (navigation !== 'pages' && navigation !== 'scroll') throw new Error(`Board ${boardIndex + 1} has an invalid navigation mode.`);
     if (scrollbarSide !== 'left' && scrollbarSide !== 'right') throw new Error(`Board ${boardIndex + 1} has an invalid scrollbar side.`);
     if (typeof allowOverlap !== 'boolean') throw new Error(`Board ${boardIndex + 1} has an invalid overlap preference.`);
-    if (typeof pageIndex !== 'number' || !Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex > MAX_SOUNDBITES) throw new Error(`Board ${boardIndex + 1} has an invalid page index.`);
+    if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error(`Board ${boardIndex + 1} has an invalid page index.`);
     return { id: board.id, name: board.name, pads, pageIndex, grid, navigation, scrollbarSide, allowOverlap };
   });
   if (new Set(boards.map(({ id }) => id)).size !== boards.length) throw new Error('The Play board collection has duplicate board IDs.');
@@ -108,7 +106,6 @@ export function parseBoardCollection(value: unknown): BoardCollection {
 
 export function createBoardModel(collection: BoardCollection, name: string): BoardCollection {
   const state = parseBoardCollection(collection);
-  if (state.boards.length >= MAX_PLAY_BOARDS) throw new Error(`You can create up to ${MAX_PLAY_BOARDS} boards.`);
   const cleanName = cleanBoardName(name);
   const board = { id: generatedClipId(), name: cleanName, pads: initialPads(), pageIndex: 0, grid: '4x4' as const, navigation: 'pages' as const, scrollbarSide: 'right' as const, allowOverlap: false };
   return parseBoardCollection({ ...state, activeBoardId: board.id, boards: [...state.boards, board] });
@@ -130,6 +127,7 @@ export function deleteBoardModel(collection: BoardCollection, boardId: string): 
   const state = parseBoardCollection(collection);
   const boardIndex = state.boards.findIndex(({ id }) => id === boardId);
   if (boardIndex < 0) throw new Error('The selected board no longer exists.');
+  if (boardId === EMPTY_BOARD_ID) throw new Error('Keep the default board. You can rename it or remove its pad assignments.');
   if (state.boards.length === 1) throw new Error('Keep at least one board.');
   const boards = state.boards.filter(({ id }) => id !== boardId);
   const activeBoardId = state.activeBoardId === boardId
@@ -182,7 +180,6 @@ export function addClipToBoardModel(collection: BoardCollection, clipId: string,
     const emptyIndex = pads.findIndex((pad) => pad.clipId === null);
     if (emptyIndex >= 0) pads = pads.map((pad, index) => index === emptyIndex ? { ...pad, clipId } : pad);
     else {
-      if (pads.length >= MAX_SOUNDBITES) throw new Error(`The board is full. It can hold up to ${MAX_SOUNDBITES} soundbites.`);
       pads = [...pads, { id: generatedClipId(), clipId }];
     }
   }
@@ -243,7 +240,6 @@ export function movePadModel(collection: BoardCollection, fromBoardId: string, f
   if (toPadId !== undefined && targetIndex < 0) throw new Error('The destination pad no longer exists.');
   let destinationPads = destinationBoard.pads;
   if (targetIndex < 0) {
-    if (destinationPads.length >= MAX_SOUNDBITES) throw new Error(`The destination board is full. It can hold up to ${MAX_SOUNDBITES} soundbites.`);
     targetIndex = destinationPads.length;
     destinationPads = [...destinationPads, { id: generatedClipId(), clipId: null }];
   }

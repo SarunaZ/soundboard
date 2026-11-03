@@ -1,5 +1,29 @@
 # Stimmyz Play app
 
+## Current Free / Pro handoff
+
+The [November 2 report](../docs/production/pro-v1-2026-11-02/ASTRA_IMPLEMENTATION_REPORT_FILLED.md)
+and its companion CSVs are the current implementation and launch checklist.
+Free allows 50 occupied pad placements across all boards, three boards including
+Main Stage, and 100 unique saved sounds. Pro has no product capacity ceilings
+and enables stored per-sound gain/boost and repeat controls. Creation sources,
+trimming, themes, artwork, master volume and manual ZIP backups remain Free.
+Existing over-limit content and premium preferences must be preserved.
+
+The Play app removes PostHog and app usage-analytics instrumentation, the
+analytics switch and analytics consent/age screens. It retains welcome-only
+onboarding, existing completion markers, privacy access and offline notices.
+The native BillingClient adapter is described in the
+[billing implementation notes](../docs/play-billing-implementation.md).
+The approved product ID is `stimmyz_pro_lifetime`. After a successful Google
+Play ownership check, the app caches the entitlement on-device for up to seven
+days; after that, future playback uses Free behavior until Google Play verifies
+ownership again. There are no automatic beta Pro grants. Local build/mock results
+do not prove a Google Play purchase; Console product setup and purchase/refund/
+reinstall checks remain owner-blocked. Do not sign with the owner's key,
+distribute, submit or publish without separate approval.
+Earlier analytics-enabled and analytics-OFF descriptions below are historical.
+
 ## Production readiness
 
 The owner-approved final Play scope includes local file import, foreground
@@ -43,10 +67,13 @@ application ID (`dev.sarunas.soundboard.play`) and private data sandbox. Its
 entrypoint is `index.ts`; it does not mount the Dev app or import the Dev
 YouTube authoring flow.
 
-**Library → Import soundbites** copies saved clips from a shared folder created
-by the old app's **Export soundbites** action. Audio and names are retained
-without re-trimming; existing clips and boards stay in place. Repeated imports
-skip existing clip IDs. See the [transfer guide](../docs/soundbite-transfer.md).
+**Library → Import soundbites** copies saved clips and occupied pad placements
+from a shared folder created by the updated old app's **Export soundbites**
+action. Audio and names are retained without re-trimming; board layouts and
+settings are carried over while existing clips and boards stay in place.
+Repeated imports skip existing clip IDs. Older folders contain clips only and
+must be exported again to include board placements. Bundled and remote defaults
+and artwork are excluded. See the [transfer guide](../docs/soundbite-transfer.md).
 
 The `feat-sound-recording` spike adds **Record device audio** on Android 10+
 through a Play-only native playback-capture module. It requests Android audio,
@@ -139,8 +166,8 @@ root, app identity, and package configuration remain distinct from Dev.
 
 Board, Editor and Library share the approved transparent mint Stimmyz PNG,
 packaged locally for offline use. It scales proportionally beside the 48 dp
-app-options button. The Board retains its Soundboard subtitle; the S launcher
-icon is unchanged. Details offers Default and Gallery, with Gallery selected
+app-options button. The S launcher icon is unchanged. Details offers Default
+and Gallery, with Gallery selected
 initially. The GIPHY demo was removed at the owner's request; see the
 [gallery update](../docs/play-gallery-picker-2026-10-22.md).
 
