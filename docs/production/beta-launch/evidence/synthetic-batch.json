@@ -1,0 +1,17 @@
+{
+  "api_key": "phc_SYNTHETIC_REDACTED",
+  "batch": [
+    {
+      "event": "creation_failed",
+      "distinct_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "properties": {
+        "source": "device",
+        "stage": "capture",
+        "error_class": "unavailable",
+        "$geoip_disable": true,
+        "$process_person_profile": false
+      },
+      "timestamp": "2026-10-30T12:00:00.000Z"
+    }
+  ]
+}

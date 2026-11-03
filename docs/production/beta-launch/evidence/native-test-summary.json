@@ -1,0 +1,25 @@
+{
+  "source": "scripts/test-device-audio-native.ps1",
+  "stage": "data/beta-launch-native-wrapper-20261030/artifacts/native-tests/testReleaseUnitTest",
+  "tmpfs": "64 KiB synthetic ENOSPC",
+  "suites": [
+    {
+      "file": "TEST-dev.sarunas.soundboard.deviceaudio.PcmWavWriterTest.xml",
+      "name": "dev.sarunas.soundboard.deviceaudio.PcmWavWriterTest",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "timestamp": "2026-10-30T20:57:06.504Z"
+    },
+    {
+      "file": "TEST-dev.sarunas.soundboard.deviceaudio.PlaybackPreparationTest.xml",
+      "name": "dev.sarunas.soundboard.deviceaudio.PlaybackPreparationTest",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "timestamp": "2026-10-30T20:57:06.548Z"
+    }
+  ]
+}

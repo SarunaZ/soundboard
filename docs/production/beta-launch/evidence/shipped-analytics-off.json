@@ -1,0 +1,10 @@
+{
+  "timestamp": "2026-10-30T20:59:28.679Z",
+  "test": "actual shipped singleton with all candidate environment gates set; fetch intercepted",
+  "status": {
+    "consent": "off",
+    "configured": false,
+    "enabled": false
+  },
+  "requests": 0
+}

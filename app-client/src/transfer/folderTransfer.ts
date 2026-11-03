@@ -1,4 +1,5 @@
 import { Directory, File, FileMode } from 'expo-file-system';
+import { StorageAccessFramework } from 'expo-file-system/legacy';
 type AudioExtension = 'mp3' | 'm4a' | 'wav' | 'aac';
 type SavedClip = { id: string; title: string; durationMs: number; createdAt: string; extension?: AudioExtension };
 
@@ -20,8 +21,46 @@ for (let i = 0; i < CRC.length; i++) {
 
 export type TransferClip = SavedClip & { uri: string; missing: boolean };
 export type TransferManifestEntry = SavedClip & { extension: AudioExtension; sizeBytes: number; crc32: number };
-export interface TransferManifest { format: 'soundboard-transfer'; version: 1; clips: TransferManifestEntry[] }
+export interface TransferBoardPad { id: string; clipId: string | null; label?: string; color?: string }
+export interface TransferBoard {
+  id: string; name: string; pads: TransferBoardPad[]; pageIndex: number;
+  grid: '3x4' | '4x4'; navigation: 'pages' | 'scroll';
+  scrollbarSide: 'left' | 'right'; allowOverlap: boolean;
+}
+export interface TransferBoardCollection { version: 1; activeBoardId: string; boards: TransferBoard[] }
+export interface TransferManifestV1 { format: 'soundboard-transfer'; version: 1; clips: TransferManifestEntry[] }
+export interface TransferManifestV2 extends Omit<TransferManifestV1, 'version'> { version: 2; boards: TransferBoardCollection }
+export type TransferManifest = TransferManifestV1 | TransferManifestV2;
 export interface TransferSource { directory: Directory; manifest: TransferManifest }
+
+export interface LegacyBoardAssignments { version: 1; slots: (string | null)[]; order?: number[] }
+
+/** Convert Dev's stable slot assignments into one Play-compatible board. */
+export function legacyBoardForTransfer(assignments: LegacyBoardAssignments, clipIds: Iterable<string>): TransferBoardCollection {
+  if (!assignments || assignments.version !== 1 || !Array.isArray(assignments.slots) || assignments.slots.length < 1 || assignments.slots.length > 1000 ||
+      assignments.slots.some((id) => id !== null && (typeof id !== 'string' || !UUID.test(id)))) {
+    throw new Error('The on-device board assignments are invalid.');
+  }
+  const allowed = new Set(clipIds);
+  const order = assignments.order ?? [];
+  if (!Array.isArray(order) || order.some((index) => !Number.isInteger(index) || index < 0 || index >= assignments.slots.length) || new Set(order).size !== order.length) {
+    throw new Error('The on-device board assignments contain an invalid visual order.');
+  }
+  const listed = new Set(order);
+  const visualOrder = [...order, ...assignments.slots.map((_, index) => index).filter((index) => !listed.has(index))];
+  return {
+    version: 1,
+    activeBoardId: '00000000-0000-4000-8001-000000000001',
+    boards: [{
+      id: '00000000-0000-4000-8001-000000000001', name: 'Soundboard',
+      pads: visualOrder.map((slotIndex) => {
+        const clipId = assignments.slots[slotIndex];
+        return { id: `00000000-0000-4000-8002-${String(slotIndex + 1).padStart(12, '0')}`, clipId: clipId !== null && allowed.has(clipId) ? clipId : null };
+      }),
+      pageIndex: 0, grid: '4x4', navigation: 'scroll', scrollbarSide: 'right', allowOverlap: false,
+    }],
+  };
+}
 
 type Handle = { readBytes(length: number): Uint8Array; writeBytes(bytes: Uint8Array): void; close(): void };
 type TransferFile = {
@@ -51,6 +90,36 @@ function isPickerCancelled(error: unknown): boolean {
       value.name === 'PickerCancelledException' || value.name === 'FilePickingCancelledException' || value.name === 'PickingCancelledException') return true;
   return typeof value.message === 'string' &&
     /(?:the file picker|file picking) was cancelled by the user/i.test(value.message);
+}
+
+function isUnregisteredDirectoryPicker(error: unknown): boolean {
+  return !!error && typeof error === 'object' &&
+    typeof (error as { message?: unknown }).message === 'string' &&
+    (error as { message: string }).message.includes('Attempting to launch an unregistered ActivityResultLauncher');
+}
+
+async function pickDirectory(): Promise<Directory | null> {
+  try {
+    return await Directory.pickDirectoryAsync();
+  } catch (error) {
+    if (isPickerCancelled(error)) return null;
+    // Expo's Android directory picker can retain a stale ActivityResultLauncher
+    // after the host activity has been recreated. Fall back only for that
+    // known lifecycle error; unrelated picker failures should remain visible.
+    if (!isUnregisteredDirectoryPicker(error)) throw error;
+  }
+
+  let permission;
+  try {
+    permission = await StorageAccessFramework.requestDirectoryPermissionsAsync();
+  } catch (error) {
+    if (isPickerCancelled(error)) return null;
+    throw error;
+  }
+  if (!permission.granted) return null;
+  const directory = new Directory(permission.directoryUri);
+  if (!directory.exists) throw new Error('The selected transfer folder is no longer available.');
+  return directory;
 }
 
 function crcUpdate(crc: number, bytes: Uint8Array): number {
@@ -90,6 +159,41 @@ function validateSavedClips(clips: unknown[]): SavedClip[] {
   });
 }
 
+function validateBoards(value: unknown, clipIds: Set<string>): TransferBoardCollection {
+  if (!value || typeof value !== 'object') throw new Error('The transfer board collection is unreadable.');
+  const row = value as Record<string, unknown>;
+  if (row.version !== 1 || !Array.isArray(row.boards) || row.boards.length < 1 || row.boards.length > 100) throw new Error('The transfer board collection has an unsupported format.');
+  const boardIds = new Set<string>();
+  const boards = row.boards.map((raw, boardIndex): TransferBoard => {
+    if (!raw || typeof raw !== 'object') throw new Error(`Transfer board ${boardIndex + 1} is invalid.`);
+    const board = raw as Record<string, unknown>;
+    if (typeof board.id !== 'string' || !UUID.test(board.id) || typeof board.name !== 'string' || !board.name.trim() || board.name.length > 40 || !Array.isArray(board.pads)) throw new Error(`Transfer board ${boardIndex + 1} is invalid.`);
+    if (boardIds.has(board.id)) throw new Error('The transfer board collection contains duplicate board IDs.');
+    boardIds.add(board.id);
+    if (board.pads.length > 1000) throw new Error(`Transfer board ${boardIndex + 1} can contain up to 1,000 pads.`);
+    const padIds = new Set<string>();
+    const pads = board.pads.map((rawPad, padIndex): TransferBoardPad => {
+      if (!rawPad || typeof rawPad !== 'object') throw new Error(`Transfer board ${boardIndex + 1}, pad ${padIndex + 1} is invalid.`);
+      const pad = rawPad as Record<string, unknown>;
+      if (typeof pad.id !== 'string' || !UUID.test(pad.id) || (pad.clipId !== null && (typeof pad.clipId !== 'string' || !UUID.test(pad.clipId)))) throw new Error(`Transfer board ${boardIndex + 1}, pad ${padIndex + 1} has an invalid ID.`);
+      if (padIds.has(pad.id)) throw new Error(`Transfer board ${boardIndex + 1} has duplicate pad IDs.`);
+      padIds.add(pad.id);
+      if (pad.clipId !== null && !clipIds.has(pad.clipId)) throw new Error(`Transfer board ${boardIndex + 1}, pad ${padIndex + 1} refers to a soundbite that is not included in this transfer.`);
+      if (pad.label !== undefined && (typeof pad.label !== 'string' || !pad.label.trim() || pad.label.length > 100)) throw new Error(`Transfer board ${boardIndex + 1}, pad ${padIndex + 1} has an invalid label.`);
+      if (pad.color !== undefined && (typeof pad.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(pad.color))) throw new Error(`Transfer board ${boardIndex + 1}, pad ${padIndex + 1} has an invalid color.`);
+      return { id: pad.id, clipId: pad.clipId as string | null, ...(pad.label === undefined ? {} : { label: pad.label }), ...(pad.color === undefined ? {} : { color: pad.color }) };
+    });
+    if (typeof board.pageIndex !== 'number' || !Number.isInteger(board.pageIndex) || board.pageIndex < 0 || board.pageIndex > 1000) throw new Error(`Transfer board ${boardIndex + 1} has an invalid page index.`);
+    if (board.grid !== '3x4' && board.grid !== '4x4') throw new Error(`Transfer board ${boardIndex + 1} has an invalid grid size.`);
+    if (board.navigation !== 'pages' && board.navigation !== 'scroll') throw new Error(`Transfer board ${boardIndex + 1} has an invalid navigation mode.`);
+    if (board.scrollbarSide !== 'left' && board.scrollbarSide !== 'right') throw new Error(`Transfer board ${boardIndex + 1} has an invalid scrollbar side.`);
+    if (typeof board.allowOverlap !== 'boolean') throw new Error(`Transfer board ${boardIndex + 1} has an invalid overlap preference.`);
+    return { id: board.id, name: board.name, pads, pageIndex: board.pageIndex, grid: board.grid, navigation: board.navigation, scrollbarSide: board.scrollbarSide, allowOverlap: board.allowOverlap };
+  });
+  if (typeof row.activeBoardId !== 'string' || !boards.some(({ id }) => id === row.activeBoardId)) throw new Error('The transfer board collection has an invalid active board.');
+  return { version: 1, activeBoardId: row.activeBoardId, boards };
+}
+
 function assertFileSize(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > MAX_TRANSFER_FILE_BYTES) {
     throw new Error(`${label} must be between 1 byte and 32 MiB.`);
@@ -100,7 +204,7 @@ function assertFileSize(value: unknown, label: string): number {
 function validateManifest(value: unknown): TransferManifest {
   if (!value || typeof value !== 'object') throw new Error('The transfer manifest is unreadable.');
   const row = value as Record<string, unknown>;
-  if (row.format !== 'soundboard-transfer' || row.version !== 1 || !Array.isArray(row.clips)) throw new Error('The selected folder does not contain a supported Soundboard transfer.');
+  if (row.format !== 'soundboard-transfer' || (row.version !== 1 && row.version !== 2) || !Array.isArray(row.clips) || (row.version === 2 && !row.boards)) throw new Error('The selected folder does not contain a supported Soundboard transfer.');
   if (row.clips.length === 0) throw new Error('The selected Soundboard transfer is empty.');
   if (row.clips.length > MAX_TRANSFER_CLIPS) throw new Error(`Transfers can contain up to ${MAX_TRANSFER_CLIPS} clips.`);
   const entries: TransferManifestEntry[] = [];
@@ -117,7 +221,9 @@ function validateManifest(value: unknown): TransferManifest {
     entries.push({ id: item.id, title: item.title as string, durationMs: item.durationMs as number, createdAt: item.createdAt as string, extension: item.extension, sizeBytes, crc32: item.crc32 });
   }
   const metadata = validateSavedClips(entries);
-  return { format: 'soundboard-transfer', version: 1, clips: metadata.map((clip, i) => ({ ...clip, extension: entries[i].extension, sizeBytes: entries[i].sizeBytes, crc32: entries[i].crc32 })) };
+  const manifestClips = metadata.map((clip, i) => ({ ...clip, extension: entries[i].extension, sizeBytes: entries[i].sizeBytes, crc32: entries[i].crc32 }));
+  if (row.version === 1) return { format: 'soundboard-transfer', version: 1, clips: manifestClips };
+  return { format: 'soundboard-transfer', version: 2, clips: manifestClips, boards: validateBoards(row.boards, new Set(manifestClips.map(({ id }) => id))) };
 }
 
 function fileIn(directory: TransferDirectory, name: string): TransferFile | undefined {
@@ -217,9 +323,12 @@ function preflight(clips: TransferClip[]): Array<{ clip: TransferClip; file: Fil
 }
 
 /** Export all saved clips into one new child folder under a user-selected parent. */
-export async function exportClipsToFolder(clips: TransferClip[], signal?: AbortSignal): Promise<{ count: number; folderUri: string } | null> {
+export async function exportClipsToFolder(clips: TransferClip[], signal?: AbortSignal, boards?: unknown): Promise<{ count: number; folderUri: string } | null> {
   assertNotAborted(signal);
   const firstCheck = preflight(clips);
+  // Snapshot board state before showing the picker so later edits cannot produce
+  // a layout that does not match the copied clips or current assignments.
+  const boardSnapshot = boards === undefined ? undefined : validateBoards(JSON.parse(JSON.stringify(boards)), new Set(firstCheck.map(({ clip }) => clip.id)));
   let parent: Directory;
   try { parent = await Directory.pickDirectoryAsync(); }
   catch (error) { if (isPickerCancelled(error)) return null; throw error; }
@@ -237,7 +346,9 @@ export async function exportClipsToFolder(clips: TransferClip[], signal?: AbortS
       entries.push({ id: clip.id, title: clip.title, durationMs: clip.durationMs, createdAt: clip.createdAt, extension, sizeBytes, crc32 });
     }
     assertNotAborted(signal);
-    const manifest: TransferManifest = { format: 'soundboard-transfer', version: 1, clips: entries };
+    const manifest: TransferManifest = boardSnapshot
+      ? { format: 'soundboard-transfer', version: 2, clips: entries, boards: boardSnapshot }
+      : { format: 'soundboard-transfer', version: 1, clips: entries };
     const json = JSON.stringify(manifest);
     if (new TextEncoder().encode(json).length > MAX_TRANSFER_MANIFEST_BYTES) throw new Error('The transfer manifest is larger than 1 MiB.');
     (folder as unknown as TransferDirectory).createFile(TRANSFER_MANIFEST_NAME, 'application/json').write(json);
@@ -252,8 +363,9 @@ export async function exportClipsToFolder(clips: TransferClip[], signal?: AbortS
 export async function pickTransferFolder(signal?: AbortSignal): Promise<TransferSource | null> {
   assertNotAborted(signal);
   let directory: Directory;
-  try { directory = await Directory.pickDirectoryAsync(); }
-  catch (error) { if (isPickerCancelled(error)) return null; throw error; }
+  const picked = await pickDirectory();
+  if (!picked) return null;
+  directory = picked;
   assertNotAborted(signal);
   const root = directory as unknown as TransferDirectory;
   const manifestFile = fileIn(root, TRANSFER_MANIFEST_NAME);

@@ -14,19 +14,26 @@ is not trimmed or encoded again. Existing clips in either app stay in place.
 3. In Stimmyz, open **Library → Import soundbites** and select that exact
    `Soundboard-transfer-…` folder. Select the folder itself, not its parent or
    `manifest.json` file.
-4. After import, play the transferred sounds in Library. Use each sound's
-   **Add to board** action to place it on a Stimmyz board.
+4. After import, review the imported board and play the transferred sounds in
+   Library. New exports include occupied pad placements and board settings.
 
 Android may prevent choosing a storage root or Downloads itself. Choose a
-subfolder under Documents instead. Both apps ask only for the selected folder;
-no broad storage permission or online service is needed. Keep the transfer
-folder until you have checked the imported clips. Removing the transfer folder
-later does not remove the private copies in either app.
+subfolder under Documents instead. Stimmyz import recovers from a stale Android
+folder picker by opening the compatible system picker. Both apps ask only for
+the selected folder; no broad storage permission or online service is needed.
+Keep the transfer folder until you have checked the imported clips. Removing
+the transfer folder later does not remove the private copies in either app.
 
-An export includes saved Library clips, not bundled/remote board defaults. The
-old app has no saved artwork metadata to transfer. Board positions and theme
-preferences are not migrated. This is a clip-copy feature, not complete Play
-board backup/export/import (D9).
+New exports include saved Library clips plus occupied pad placements and visual
+order. The old app has one unnamed board with a fixed four-column scrolling grid
+and single-sound playback, so Stimmyz imports it under the name **Soundboard**.
+The transfer represents the grid as 4×4 with scrolling navigation and the
+Stimmyz right-side rail default; the old app has no rail or configurable board
+preferences. Empty or stale assignments become empty pads. Bundled and remote
+default sounds and artwork are not transferred. Older transfer folders contain
+clips only; export again from the updated old app to include board placements.
+Existing Play boards and clips remain in place as the transfer is merged. This
+is a saved-soundbite transfer, not full Play backup/export/import (D9).
 
 ## Validation and recovery
 
@@ -39,15 +46,22 @@ board backup/export/import (D9).
 - New clips are added in one catalog snapshot after every copied file passes
   validation. An error or cancellation removes only files created by the
   current operation. Existing private files are never overwritten.
-- An orphan private file with a conflicting ID causes a protected-file error.
-  Automatic recovery from process death during the final copy/commit window
-  is not provided by this first transfer slice; do not clear app data to retry.
+- If Expo's native directory picker reports a stale, unregistered
+  ActivityResultLauncher, import retries with the Android Storage Access
+  Framework picker; unrelated picker errors are shown as errors.
+- The v2 Play import journals its board and catalog transaction. Once the
+  durable journal is written, replay rolls the transaction forward after a
+  process interruption. A process death before journaling may leave copied
+  media that needs cleanup; automatic cleanup for that window is not provided.
+  An orphan private file with a conflicting ID causes a protected-file error.
 
 ## Builds and verification
 
-The old app's export update is **1.0.4 / code 5** with the existing
+The following build and device results document the earlier **v1 clip-only**
+transfer release. They do not verify the new v2 board-layout source changes.
+The old app's historical export update was **1.0.4 / code 5** with the existing
 `dev.sarunas.soundboard.sideload` identity and release key. Stimmyz's import
-update is **1.0.18 / code 19**, package `dev.sarunas.soundboard.play`.
+update was **1.0.18 / code 19**, package `dev.sarunas.soundboard.play`.
 Updating the old app requires its existing release-key password entered
 locally at the signing prompt. No key is generated or replaced.
 
@@ -104,3 +118,8 @@ Unit/type checks and native verification are tracked in
   open to its unfiltered Library. The shared transfer copy was retained as a
   backup; no old soundbite, existing Play clip, or board assignment was deleted
   or replaced.
+
+Current source verification: the focused Dev transfer suite passes 13 tests and
+the focused Play import suite passes 8 tests. Native verification of the picker
+recovery remains pending. The v2 layout changes have not been built or verified
+on a device.

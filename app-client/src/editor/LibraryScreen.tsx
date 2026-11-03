@@ -11,7 +11,7 @@ import { MAX_SOUNDBITES } from '../limits';
 import { normalizeClipTitle } from './catalog';
 import { formatTime } from './WaveformRange';
 import { useKeyboardInputReveal } from '../keyboard/useKeyboardInputReveal';
-import { exportClipsToFolder } from '../transfer/folderTransfer';
+import { exportClipsToFolder, legacyBoardForTransfer } from '../transfer/folderTransfer';
 
 interface LibraryScreenProps {
   onBack: () => void;
@@ -101,6 +101,11 @@ export function LibraryScreen({
 
   const startExport = async () => {
     if (exporting || clips.length === 0) return;
+    if (assignmentError) {
+      setNotice('');
+      setError(`Could not export board placements: ${assignmentError}`);
+      return;
+    }
     const controller = new AbortController();
     exportController.current = controller;
     setError('');
@@ -109,9 +114,10 @@ export function LibraryScreen({
     try {
       try { player.pause(); } catch { /* The player may be releasing during navigation. */ }
       setPlayingId(null);
-      const result = await exportClipsToFolder(clips, controller.signal);
+      const transferBoards = legacyBoardForTransfer(assignments, clips.map(({ id }) => id));
+      const result = await exportClipsToFolder(clips, controller.signal, transferBoards);
       if (!mounted.current) return;
-      if (result) setNotice(`Exported ${result.count} soundbites to a new folder.`);
+      if (result) setNotice(`Exported ${result.count} soundbites with their board layout to a new folder.`);
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) {
         setError(cause instanceof Error ? cause.message : 'Could not export the soundbites. Try again.');

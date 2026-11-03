@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-10-31T09:26:51.898Z",
+  "candidateStage": "data/beta-launch-rc-security-20261031",
+  "sourceCommit": "73f368a642bf763b7cc3144c1184808111a9c926",
+  "workingTreeDirty": true,
+  "files": 118,
+  "mismatches": [],
+  "nativeFiles": 17,
+  "nativeMatch": true,
+  "lockSha256": "0f175e7f23ccb9aad01117e0cadce4cd8d73efa06422b62f3656eea9853650cd",
+  "inventorySha256": "860feccb1665dd8fad6b1e6c0c41727e66fead5e9006349b107eab99a34b367a",
+  "runners": [
+    {
+      "path": "scripts/build-play-android.ps1",
+      "sha256": "75ebf389e0f0927b7e93d804597bac0d8b92b89adf5f8462f44b7ad15a0ba2b3"
+    },
+    {
+      "path": "scripts/verify-play-stage.mjs",
+      "sha256": "8f568c37879ac22fa00b87f896882a1ceb806e141acc7ff5734c99890b4c90dd"
+    },
+    {
+      "path": "scripts/native-ffmpeg/build-android.sh",
+      "sha256": "e23448b7b81a54d59f70dd17b006264e7119de0e30b60ba445907b0cd59bfab2"
+    },
+    {
+      "path": "scripts/npm-audit-gate.mjs",
+      "sha256": "9fcf03c9452eea9d50004d534029d2f3ca6ae9d3847d07258c950ae1c9b169de"
+    }
+  ]
+}

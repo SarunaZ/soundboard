@@ -1,0 +1,48 @@
+{
+  "completedUtc": "2026-10-31T09:34:53.444Z",
+  "candidate": "data/beta-launch-rc-security-20261031",
+  "app": {
+    "tests": 250,
+    "pass": 250,
+    "fail": 0,
+    "skipped": 0
+  },
+  "scripts": {
+    "tests": 48,
+    "pass": 47,
+    "fail": 0,
+    "skipped": 1
+  },
+  "host": {
+    "tests": 32,
+    "pass": 32,
+    "fail": 0,
+    "skipped": 0
+  },
+  "native": {
+    "pass": 8,
+    "sourceFilesMatch": true
+  },
+  "maven": {
+    "queried": 160,
+    "findings": 0
+  },
+  "npm": "PASS with one exact hash-verified local deepmerge mitigation",
+  "artifacts": [
+    {
+      "file": "soundboard-play-testing-capture-unsigned.apk",
+      "sha256": "2381f7f918aff76f35318840f2c32844aabcbf792248b4ba3080a98ec269e439",
+      "sizeBytes": 50103593
+    },
+    {
+      "file": "soundboard-play-unsigned.aab",
+      "sha256": "f3ee725bd217bdd8f81526deab52d011033a161811dddb3c60fda8b944879993",
+      "sizeBytes": 38127583
+    }
+  ],
+  "statuses": {
+    "APP_ENGINEERING_READY": "BLOCKED: signed-device acceptance and owner distribution review",
+    "ANALYTICS_ENABLEMENT_READY": "BLOCKED: eligibility/window/provider approval",
+    "PLAY_SUBMISSION_READY": "BLOCKED: signing/privacy/rights/Console approval"
+  }
+}

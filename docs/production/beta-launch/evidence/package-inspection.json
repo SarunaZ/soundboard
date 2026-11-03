@@ -1,0 +1,122 @@
+{
+  "timestamp": "2026-10-31T09:28:17.732105+00:00",
+  "bundletoolValidated": true,
+  "artifacts": [
+    {
+      "file": "soundboard-play-testing-capture-unsigned.apk",
+      "sha256": "2381f7f918aff76f35318840f2c32844aabcbf792248b4ba3080a98ec269e439",
+      "sizeBytes": 50103593,
+      "nativeLibraries": 44,
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "privateKeyHeaders": 0,
+      "posthogAdminTokenPatterns": 0,
+      "posthogPublicTokenPatterns": 0,
+      "credentialFilePaths": [],
+      "ingestionHostStrings": [
+        "eu.i.posthog.com",
+        "us.i.posthog.com"
+      ]
+    },
+    {
+      "file": "soundboard-play-unsigned.aab",
+      "sha256": "f3ee725bd217bdd8f81526deab52d011033a161811dddb3c60fda8b944879993",
+      "sizeBytes": 38127583,
+      "nativeLibraries": 44,
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "privateKeyHeaders": 0,
+      "posthogAdminTokenPatterns": 0,
+      "posthogPublicTokenPatterns": 0,
+      "credentialFilePaths": [],
+      "ingestionHostStrings": [
+        "eu.i.posthog.com",
+        "us.i.posthog.com"
+      ]
+    }
+  ],
+  "components": [
+    {
+      "type": "service",
+      "name": "dev.sarunas.soundboard.deviceaudio.DeviceAudioCaptureService",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": "0x00000020"
+    },
+    {
+      "type": "activity",
+      "name": "dev.sarunas.soundboard.play.MainActivity",
+      "exported": "true",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "activity",
+      "name": "dev.sarunas.soundboard.deviceaudio.DeviceAudioConsentActivity",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "provider",
+      "name": "expo.modules.filesystem.FileSystemFileProvider",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "service",
+      "name": "com.google.android.gms.metadata.ModuleDependencies",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "activity",
+      "name": "com.canhub.cropper.CropImageActivity",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "activity",
+      "name": "expo.modules.imagepicker.ExpoCropImageActivity",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "provider",
+      "name": "expo.modules.imagepicker.fileprovider.ImagePickerFileProvider",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "provider",
+      "name": "com.canhub.cropper.CropFileProvider",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "provider",
+      "name": "androidx.startup.InitializationProvider",
+      "exported": "false",
+      "permission": null,
+      "foregroundServiceType": null
+    },
+    {
+      "type": "receiver",
+      "name": "androidx.profileinstaller.ProfileInstallReceiver",
+      "exported": "true",
+      "permission": "android.permission.DUMP",
+      "foregroundServiceType": null
+    }
+  ],
+  "packagedBackupExclusionsVerified": true
+}
