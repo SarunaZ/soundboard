@@ -1,13 +1,15 @@
 ---
 interface Props {
-  page: "home" | "privacy";
+  page: "home" | "privacy" | "terms";
   base: string;
 }
 const { page, base } = Astro.props;
 const privacyPage = page === "privacy";
+const termsPage = page === "terms";
+const legalPage = page !== "home";
 ---
 
-<header class:list={["site-header", { "policy-header": privacyPage }]}>
+<header class:list={["site-header", { "policy-header": legalPage }]}>
   <nav class="container nav" aria-label="Main navigation">
     <a class="brand" href={base} aria-label="Stimmyz homepage">
       <img
@@ -38,6 +40,7 @@ const privacyPage = page === "privacy";
       >
         Privacy
       </a>
+      <a href={`${base}terms/`} aria-current={termsPage ? "page" : undefined}>Terms</a>
     </div>
     <span class="launch-pill">
       <span class="live-dot" aria-hidden="true"></span> Android · Launching soon

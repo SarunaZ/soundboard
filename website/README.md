@@ -1,6 +1,6 @@
 # Stimmyz launch website
 
-Standalone Astro static site for the Stimmyz Android app. It builds the launch page and a draft privacy policy as static HTML, with no runtime server dependency.
+Standalone Astro static site for the Stimmyz Android app. It builds the launch page, a draft privacy policy, and draft Terms of Service as static HTML, with no runtime server dependency.
 
 ## Run locally
 
@@ -24,7 +24,7 @@ pnpm build
 pnpm preview
 ```
 
-The production output is in `dist/`. Deploy the **contents** of that directory to any static host. Configure Astro's `base` option in `astro.config.mjs` when publishing below a path prefix; navigation links, screenshot assets, and the theme preview use Astro's base URL.
+The production output is in `dist/`. Deploy the **contents** of that directory to any static host. Configure Astro's `base` option in `astro.config.mjs` when publishing below a path prefix; navigation links, preview assets, and the theme preview use Astro's base URL.
 
 ## Run with Docker
 
@@ -58,19 +58,19 @@ page; unknown paths return 404 rather than falling back to the home page.
 
 ## Pages and assets
 
-- `/` — responsive landing page, product features, real app screenshots, and five selectable theme previews.
-- `/privacy/` — draft policy, intentionally marked `noindex` and carrying the draft notice.
-- `public/assets/` — supplied logo, launcher icon, and optimized screenshots from the October 25, 2026 reference package.
-- `PRIVACY_REVIEW.md` — release checklist that must be completed before the policy is published.
+- `/` — responsive import-first landing page, a CSS-built soundboard illustration, an editor concept image, and five selectable theme previews.
+- `/privacy/` — existing draft policy, intentionally marked `noindex` and carrying its draft notice.
+- `/terms/` — proposed Terms of Service, intentionally marked `noindex` and carrying a legal/owner review banner.
+- `public/assets/` — supplied logo, launcher icon, neutral board/library UI previews, and a clearly labeled editor concept image.
+- `PRIVACY_REVIEW.md` — release checklist for the privacy policy and remaining website launch gates.
 
-The site was converted from `Stimmyz_Launch_Website_2026-10-25.zip`, based on the October 24 Stimmyz app handoff and the approved October 22 transparent mint logo. The privacy page now uses the October 31 analytics-disabled beta policy draft supplied in `Stimmyz_Privacy_Policy_Review_Package_2026-10-31.zip` and the matching standalone Markdown. It remains under owner review, `noindex`, and marked as a draft; the provider, release, Data Safety, retention, and publication gates in `PRIVACY_REVIEW.md` are still open. Its screenshots are genuine prototype captures rather than marketing concept art. The landing page corrects the reference's stale “two seconds” pad-protection sentence to the current one-second hold requirement in the repository's October 24–25 app handoff. Other product copy is retained.
+The November 4 website handoff refocused the homepage on importing local audio/video files and replaced the board/library screenshots with neutral UI previews. The hero board is a CSS illustration using original placeholder sound names. The editor image is a UI prototype concept, not a verified Android release screenshot; replace it before production marketing. The Terms page is a legal review draft and remains `noindex`. The separate privacy page source was preserved unchanged and remains in draft/noindex pending its own review.
 
 The direct `cookie@2.0.1` dependency ensures Astro's externalized prerender runtime resolves the same ESM cookie package as Astro itself when built inside the Yarn monorepo, whose root `node_modules` contains an older CommonJS cookie package.
 
 Set `SITE_BASE=/soundboard/` when building for a static host subpath (for example, GitHub project pages); omit it for a domain root.
-
 ## Before publishing
 
-The privacy page is not release-ready. The October 31 beta policy copy supplies the developer name and privacy and support contacts, but these are not verified facts. Complete `PRIVACY_REVIEW.md`, verify the controller identity and contact paths, inspect the exact active release APK/AABs, providers, network behavior, and backup/deletion behavior, and set the actual publication date. Then remove the draft banner and `noindex` metadata. Do not replace the Google Play “Coming soon” status with a store link until the app is published. Confirm usage rights for prototype screenshot artwork before using it as promotional material.
+The privacy page is not release-ready. The October 31 beta policy copy supplies the developer name and privacy and support contacts, but these are not verified facts. Complete `PRIVACY_REVIEW.md`, verify the controller identity and contact paths, inspect the exact active release APK/AABs, providers, network behavior, and backup/deletion behavior, and set the actual publication date. Then remove the draft banner and `noindex` metadata. Do not replace the Google Play “Coming soon” status with a store link until the app is published. Replace the editor concept image with a real, rights-cleared screenshot of the verified release before production marketing. Keep Terms in draft/noindex until owner approval and Lithuanian/EU legal review; keep Privacy in draft/noindex until its separate review gates are complete.
 
 The site includes no analytics, third-party scripts, external fonts, or embedded remote content. A hosting provider may still retain ordinary access logs.

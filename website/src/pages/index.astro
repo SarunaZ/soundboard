@@ -6,7 +6,7 @@ const base = import.meta.env.BASE_URL;
 
 <SiteLayout
   title="Stimmyz — Your soundboard, your rules"
-  description="Stimmyz turns the sounds you love into colorful soundboard buttons. Record compatible device audio, trim clips, and build your own boards on Android."
+  description="Stimmyz turns local audio and video files into colorful soundboard pads. Import, trim, and play instantly on Android, with optional microphone or permitted device-audio recording."
 >
   <main id="main">
     <section class="hero container" aria-labelledby="hero-heading">
@@ -20,9 +20,9 @@ const base = import.meta.env.BASE_URL;
           deserves a <span class="highlight">replay.</span>
         </h1>
         <p class="hero-description">
-          Hear something worth keeping? Capture audio from compatible apps, trim
-          the best bit, and turn it into a colorful button you can play whenever
-          you want.
+          Import a local audio or video file from your device, trim the best
+          bit, and turn it into a colorful button you can play instantly.
+          Recording is there when you need it.
         </p>
         <div class="hero-ctas">
           <a class="button button-primary" href="#how-it-works">
@@ -38,7 +38,7 @@ const base = import.meta.env.BASE_URL;
           <span>✦ Designed for offline playback</span>
         </div>
       </div>
-      <div class="hero-art" aria-label="Screenshot of Stimmyz soundboard">
+      <div class="hero-art" aria-label="Illustration of the Stimmyz soundboard interface">
         <div class="hero-orbit" aria-hidden="true"></div>
         <span class="float-sparkle sparkle-one" aria-hidden="true">
           ✦
@@ -51,13 +51,7 @@ const base = import.meta.env.BASE_URL;
           <span>Make it yours</span>
         </div>
         <div class="phone phone--hero">
-          <img
-            src={`${base}assets/screens/board-vanilla.webp`}
-            width="430"
-            height="900"
-            alt="Stimmyz soundboard with a colorful grid of individual sound pads"
-            fetchpriority="high"
-          />
+          <div class="safe-board-mock" role="img" aria-label="Illustrative Stimmyz soundboard with original placeholder sounds"><div class="safe-mock-status">16:12 <span>▂▄▆ ▰</span></div><div class="safe-board-logo">Stimmyz<span aria-hidden="true">✦</span></div><div class="safe-board-title">SOUNDBOARD</div><div class="safe-board-select">Main Stage <span>⌄</span></div><div class="safe-board-search">⌕ Search sounds</div><div class="safe-board-grid"><div class="safe-pad" style="background:#fc6273"><span aria-hidden="true">♪</span><small>Snare Hit</small></div><div class="safe-pad" style="background:#feaf66"><span aria-hidden="true">♪</span><small>Little Bell</small></div><div class="safe-pad" style="background:#f3d452"><span aria-hidden="true">♪</span><small>Hey!</small></div><div class="safe-pad" style="background:#62d9ac"><span aria-hidden="true">♪</span><small>Drum Roll</small></div><div class="safe-pad" style="background:#6dcff9"><span aria-hidden="true">♪</span><small>Click</small></div><div class="safe-pad" style="background:#9168ee"><span aria-hidden="true">♪</span><small>Hooray</small></div><div class="safe-pad" style="background:#ed79bf"><span aria-hidden="true">♪</span><small>Boing</small></div><div class="safe-pad" style="background:#62cfdf"><span aria-hidden="true">♪</span><small>Chime</small></div><div class="safe-pad" style="background:#e488c3"><span aria-hidden="true">♪</span><small>Pop</small></div><div class="safe-pad" style="background:#6ec8a1"><span aria-hidden="true">♪</span><small>Wind</small></div><div class="safe-pad" style="background:#d0a4ff"><span aria-hidden="true">♪</span><small>Beep</small></div><div class="safe-pad" style="background:#ff9579"><span aria-hidden="true">♪</span><small>Tada!</small></div><div class="safe-pad" style="background:#8b9bea"><span aria-hidden="true">♪</span><small>Clap</small></div><div class="safe-pad" style="background:#72cdbc"><span aria-hidden="true">♪</span><small>Bloop</small></div><div class="safe-pad" style="background:#f9be6b"><span aria-hidden="true">♪</span><small>Ta-da</small></div><div class="safe-pad" style="background:#ab8ae6"><span aria-hidden="true">♪</span><small>Snap</small></div></div><div class="safe-board-bottom">▦ BOARD <span>〽 EDITOR</span><span>▣ LIBRARY</span></div></div>
         </div>
         <div class="floating-label floating-label--bottom">
           <span class="label-emoji">🔊</span>
@@ -68,7 +62,7 @@ const base = import.meta.env.BASE_URL;
 
     <section class="trust-strip" aria-label="Key highlights">
       <div class="container strip-inner">
-        <span>CAPTURE THE MOMENT</span>
+        <span>IMPORT YOUR SOUND</span>
         <span class="strip-star" aria-hidden="true">
           ✦
         </span>
@@ -101,57 +95,39 @@ const base = import.meta.env.BASE_URL;
       </div>
       <div class="feature-grid">
         <article class="feature-card feature-card--peach">
-          <div class="feature-icon">◉</div>
-          <h3>Capture what's playing</h3>
-          <p>
-            Record audio from compatible apps with Android's permission flow. No
-            messy links to paste.
-          </p>
-          <span class="feature-tag">DEVICE AUDIO</span>
+          <div class="feature-icon">♫</div>
+          <h3>Import a sound</h3>
+          <p>Choose a compatible audio or video file on your Android device. Trim a clip up to one minute.</p>
+          <span class="feature-tag">LOCAL IMPORT</span>
         </article>
         <article class="feature-card feature-card--purple">
-          <div class="feature-icon">⌁</div>
-          <h3>Trim it just right</h3>
-          <p>
-            Cut out the boring parts, preview your clip, and customize the sound
-            before saving.
-          </p>
-          <span class="feature-tag">SOUND EDITOR</span>
+          <div class="feature-icon">◉</div>
+          <h3>Record when you want</h3>
+          <p>Optionally use your microphone or permitted device-audio capture. Android permissions and source-app settings apply.</p>
+          <span class="feature-tag">OPTIONAL RECORDING</span>
         </article>
         <article class="feature-card feature-card--aqua">
-          <div class="feature-icon">▦</div>
-          <h3>Boards for every mood</h3>
-          <p>
-            Build multiple boards, choose 3 × 4 or 4 × 4 pads, and navigate by
-            pages or scrolling.
-          </p>
-          <span class="feature-tag">CUSTOM BOARDS</span>
+          <div class="feature-icon">⌁</div>
+          <h3>Trim. Test. Save.</h3>
+          <p>Pick the exact cut, try it on a preview pad, and save the prepared clip.</p>
+          <span class="feature-tag">SOUND EDITOR</span>
         </article>
         <article class="feature-card feature-card--lime">
-          <div class="feature-icon">⟳</div>
-          <h3>Play it your way</h3>
-          <p>
-            Set repeats, adjust each sound's volume, and hold a pad for one
-            second to protect its playback.
-          </p>
-          <span class="feature-tag">PLAYBACK CONTROLS</span>
+          <div class="feature-icon">▦</div>
+          <h3>Boards for every mood</h3>
+          <p>Play clips instantly on colorful boards. Free includes three boards with 24 pads each.</p>
+          <span class="feature-tag">CUSTOM BOARDS</span>
         </article>
         <article class="feature-card feature-card--pink">
-          <div class="feature-icon">✿</div>
-          <h3>Colors that pop</h3>
-          <p>
-            Every new pad gets its own colorful look. Add optional artwork from
-            your device gallery.
-          </p>
-          <span class="feature-tag">PAD PERSONALIZATION</span>
+          <div class="feature-icon">⟳</div>
+          <h3>Playback, your way</h3>
+          <p>Tap for instant playback. Stimmyz Pro unlocks per-sound volume, amplification, and repeat controls.</p>
+          <span class="feature-tag">PRO PLAYBACK CONTROLS</span>
         </article>
         <article class="feature-card feature-card--cream">
-          <div class="feature-icon">♫</div>
-          <h3>Your sound collection</h3>
-          <p>
-            Find and reuse saved clips in your library, even when you're
-            offline.
-          </p>
+          <div class="feature-icon">✿</div>
+          <h3>Your local collection</h3>
+          <p>Free includes 100 saved sounds. Optional Pro is planned as a €4.99 one-time lifetime unlock; Google Play shows the applicable regional price. No ads or behavioral analytics.</p>
           <span class="feature-tag">LOCAL LIBRARY</span>
         </article>
       </div>
@@ -167,11 +143,11 @@ const base = import.meta.env.BASE_URL;
           <div class="how-blob" aria-hidden="true"></div>
           <div class="phone phone--how">
             <img
-              src={`${base}assets/screens/editor-vanilla.webp`}
+              src={`${base}assets/screens/editor-import-first-concept.webp`}
               width="430"
               height="900"
               loading="lazy"
-              alt="Stimmyz Editor screen showing device audio capture, voice recording and file import"
+              alt="Prototype of Stimmyz Add Sound screen emphasizing local audio-file import"
             />
           </div>
           <div class="how-sticker">✦ YOUR NEXT FAVORITE SOUND</div>
@@ -186,10 +162,10 @@ const base = import.meta.env.BASE_URL;
             <li>
               <span class="step-number">01</span>
               <div>
-                <h3>Grab the sound</h3>
+                <h3>Choose your audio</h3>
                 <p>
-                  Start a device-audio recording with permission, record your
-                  voice, or import an audio or video file.
+                  Import an audio or video file from your device. You can also optionally
+                  record with your microphone or permitted device audio.
                 </p>
               </div>
             </li>
@@ -198,8 +174,8 @@ const base = import.meta.env.BASE_URL;
               <div>
                 <h3>Make it yours</h3>
                 <p>
-                  Trim to the good part, choose a name, set the artwork, and
-                  tweak playback.
+                  Trim your favorite moment to 60 seconds or less, mash the preview pad,
+                  and choose artwork.
                 </p>
               </div>
             </li>
@@ -215,8 +191,8 @@ const base = import.meta.env.BASE_URL;
             </li>
           </ol>
           <p class="subtle-disclaimer">
-            Device-audio recording depends on Android, the source app's capture
-            settings, and device compatibility.
+            Only record or import audio you are legally allowed to use. Device-audio
+            capture depends on Android and each source app's capture settings.
           </p>
         </div>
       </div>

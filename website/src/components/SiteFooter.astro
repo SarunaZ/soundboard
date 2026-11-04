@@ -1,10 +1,12 @@
 ---
 interface Props {
-  page: "home" | "privacy";
+  page: "home" | "privacy" | "terms";
   base: string;
 }
 const { page, base } = Astro.props;
 const privacyPage = page === "privacy";
+const termsPage = page === "terms";
+const legalPage = page !== "home";
 ---
 
 <footer class="footer">
@@ -21,15 +23,16 @@ const privacyPage = page === "privacy";
       <p>The soundboard for moments worth repeating.</p>
     </div>
     <nav aria-label="Footer navigation">
-      {privacyPage ? <a href={base}>Home</a> : <a href="#features">Features</a>}
-      {!privacyPage && <a href="#themes">Themes</a>}
-      {privacyPage ? <a href={`${base}#features`}>Features</a> : null}
+      {legalPage ? <a href={base}>Home</a> : <a href="#features">Features</a>}
+      {!legalPage && <a href="#themes">Themes</a>}
+      {legalPage ? <a href={`${base}#features`}>Features</a> : null}
       <a
         href={`${base}privacy/`}
         aria-current={privacyPage ? "page" : undefined}
       >
         Privacy policy
       </a>
+      <a href={`${base}terms/`} aria-current={termsPage ? "page" : undefined}>Terms of Service</a>
     </nav>
   </div>
   <div class="container footer-bottom">

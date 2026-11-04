@@ -8,7 +8,7 @@ interface Props {
   description: string;
   themeColor?: string;
   noIndex?: boolean;
-  page?: "home" | "privacy";
+  page?: "home" | "privacy" | "terms";
 }
 
 const {
@@ -44,7 +44,7 @@ const pageTitle = title;
     <title>{pageTitle}</title>
     <link rel="icon" href={`${base}assets/app-icon.png`} type="image/png" />
   </head>
-  <body class:list={{ "policy-body": page === "privacy" }}>
+  <body class:list={{ "policy-body": page !== "home" }}>
     <a class="skip-link" href="#main">
       Skip to content
     </a>
