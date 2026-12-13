@@ -3,8 +3,8 @@
 The [November 2 Stimmyz Pro handoff report](docs/production/pro-v1-2026-11-02/ASTRA_IMPLEMENTATION_REPORT_FILLED.md)
 tracks the current Play source, verification evidence and remaining launch work.
 It supersedes the older analytics/onboarding direction below: both tiers have no
-app usage analytics or ads, first run is welcome-only, and Free has 50 global
-occupied pad placements, three boards and 100 saved sounds. Pro adds capacity
+app usage analytics or ads, first run is welcome-only, and Free has 24 occupied
+pad placements per board, three boards and 100 saved sounds. Pro adds capacity
 and advanced playback through a one-time Google Play product. Local source and
 unsigned test builds are distinct from a verified purchase or approved release;
 the report records the unresolved billing, device, policy and owner gates.

@@ -6,6 +6,11 @@ export type ProReturnState = {
   resumeDraft: boolean;
 };
 
+/** A hidden in-progress draft must be resumed before a new creation can start. */
+export function shouldPromptForHiddenDraft(hasDraft: boolean, draftHidden: boolean): boolean {
+  return hasDraft && draftHidden;
+}
+
 export function captureProReturn(input: {
   page: DraftRecoveryPage;
   settingsVisible: boolean;

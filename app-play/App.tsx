@@ -17,7 +17,7 @@ import { CreateFlow, type AssignmentTarget, type InitialAction } from './src/ui/
 import { ActionButton } from './src/ui/controls';
 import { BoardIcon, EditorIcon, Icon, LibraryIcon } from './src/ui/Icons';
 import { BoardScreen } from './src/ui/BoardScreen';
-import { planNewClipAssignment } from './src/ui/boardAssignment';
+import { planNewClipAssignment, resolveAssignedPad } from './src/ui/boardAssignment';
 import { BOARD_NAV_BAR_HEIGHT, boardStopDockGeometry } from './src/ui/boardScrollRail';
 import { EditorScreen } from './src/ui/EditorScreen';
 import { LibraryScreen } from './src/ui/LibraryScreen';
@@ -35,7 +35,7 @@ import { getUsage } from './src/data/usage';
 import { QuotaExceededError } from './src/monetization/limits';
 import { ProScreen } from './src/ui/ProScreen';
 import { ProLimitDialog, type ProLimitKind } from './src/ui/ProLimitDialog';
-import { captureProReturn, type ProReturnState } from './src/ui/draftRecovery';
+import { captureProReturn, shouldPromptForHiddenDraft, type ProReturnState } from './src/ui/draftRecovery';
 
 type Page = 'board' | 'editor' | 'library' | 'pro';
 const stopDockGeometry = boardStopDockGeometry();
@@ -64,10 +64,12 @@ export default function App() {
   const [appOptionsPosition, setAppOptionsPosition] = useState({ left: 0, top: 0 });
   const [newBoardRequest, setNewBoardRequest] = useState(0);
   const [boardRevealRequest, setBoardRevealRequest] = useState<{ id: number; boardId: string; padId: string } | null>(null);
+  const boardRevealSequence = useRef(0);
   const [pendingNewBoard, setPendingNewBoard] = useState(false);
   const [entitlement, setEntitlement] = useState<EntitlementState>(() => getEntitlementState());
   const [billing, setBilling] = useState<BillingSnapshot>(() => getBillingSnapshot());
-  const [limitDialog, setLimitDialog] = useState<ProLimitKind | null>(null);
+  const [limitDialog, setLimitDialog] = useState<{ kind: ProLimitKind; boardId?: string; current?: number } | null>(null);
+  const [manageBoardRequest, setManageBoardRequest] = useState<{ id: number; boardId: string } | null>(null);
   const appOptionsButton = useRef<View>(null);
   const onboardingCoordinator = useRef<OnboardingCoordinator | null>(null);
   const proReturn = useRef<ProReturnState>({ page: 'board', settingsVisible: false, resumeDraft: false });
@@ -75,7 +77,7 @@ export default function App() {
   const pendingCreate = useRef<{ target: AssignmentTarget; initialAction?: InitialAction } | null>(null);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const usage = useMemo(() => ({
-    padPlacements: boards.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0),
+    placementsByBoard: Object.fromEntries(boards.boards.map((board) => [board.id, board.pads.filter((pad) => pad.clipId !== null).length])),
     boards: boards.boards.length,
     librarySounds: new Set(clips.map((clip) => clip.id)).size,
   }), [boards, clips]);
@@ -91,19 +93,28 @@ export default function App() {
     if (destination.resumeDraft) { draftReturnPage.current = destination.page; setFlowHidden(false); }
   }, []);
   const onQuotaExceeded = useCallback((cause: QuotaExceededError) => {
-    if (cause.kind === 'padPlacements' || cause.kind === 'boards' || cause.kind === 'librarySounds' || cause.kind === 'advancedPlayback') { setLimitDialog(cause.kind); return true; }
+    if (cause.kind === 'padsPerBoard') { setLimitDialog({ kind: cause.kind, boardId: cause.boardId, current: cause.current }); return true; }
+    if (cause.kind === 'boards' || cause.kind === 'librarySounds' || cause.kind === 'advancedPlayback') { setLimitDialog({ kind: cause.kind }); return true; }
     return false;
   }, []);
   const requestNewBoard = useCallback(() => {
-    if (!isPro() && getUsage().boards >= FREE_LIMITS.boards) { setLimitDialog('boards'); return; }
+    if (!isPro() && getUsage().boards >= FREE_LIMITS.boards) { setLimitDialog({ kind: 'boards' }); return; }
     setAssignmentTarget(null); setPendingNewBoard(true); setPage('board');
   }, []);
   const goManageLimit = useCallback(() => {
-    const kind = limitDialog;
+    const context = limitDialog;
     pendingCreate.current = null;
     setLimitDialog(null);
     setSettingsVisible(false);
-    if (kind === 'librarySounds') setPage('library'); else setPage('board');
+    if (context?.kind === 'librarySounds') setPage('library');
+    else {
+      if (context?.kind === 'padsPerBoard' && context.boardId) {
+        const boardId = context.boardId;
+        try { setBoards(selectBoard(boardId)); } catch { /* board may have changed since the limit was reached */ }
+        setManageBoardRequest((previous) => ({ id: (previous?.id ?? 0) + 1, boardId }));
+      }
+      setPage('board');
+    }
   }, [limitDialog]);
 
   const finishOnboarding = useCallback(async () => {
@@ -179,31 +190,44 @@ export default function App() {
   const toggleAppOptions = useCallback(() => {
     if (appOptionsMenu) { setAppOptionsMenu(false); return; }
     appOptionsButton.current?.measureInWindow((x, y, width, height) => {
-      const menuWidth = Math.min(190, windowWidth - 24);
-      const menuHeight = 98;
+      const menuWidth = Math.min(176, windowWidth - 24);
+      const menuHeight = 102;
       const left = Math.max(12, Math.min(x + width - menuWidth, windowWidth - menuWidth - 12));
-      let top = y + height + 4;
-      if (top + menuHeight > windowHeight - 12) top = Math.max(12, y - menuHeight - 4);
+      let top = y + 32;
+      if (top + menuHeight > windowHeight - 12) top = Math.max(12, y - menuHeight + 12);
       setAppOptionsPosition({ left, top });
       setAppOptionsMenu(true);
     });
   }, [appOptionsMenu, windowHeight, windowWidth]);
 
+  const resumeDraft = useCallback(() => { setPage(draftReturnPage.current); setFlowHidden(false); }, []);
+  const requestBoardReveal = useCallback((boardId: string, padId: string) => {
+    boardRevealSequence.current += 1;
+    setBoardRevealRequest({ id: boardRevealSequence.current, boardId, padId });
+  }, []);
   const startCreation = useCallback((target: AssignmentTarget, initialAction?: InitialAction, libraryOnly = false) => {
+    if (shouldPromptForHiddenDraft(Boolean(flow), flowHidden)) {
+      Alert.alert('Your sound draft is waiting', 'Resume the existing draft before starting another sound, or cancel this new creation.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Resume draft', onPress: resumeDraft },
+      ]);
+      return;
+    }
     if (!dataReady) { setError('Load your Play data before creating a sound.'); return; }
     stop();
     if (!isPro()) {
       try {
         const usage = getUsage();
-        if (usage.librarySounds >= FREE_LIMITS.librarySounds) { setLimitDialog('librarySounds'); return; }
+        if (usage.librarySounds >= FREE_LIMITS.librarySounds) { setLimitDialog({ kind: 'librarySounds' }); return; }
         if (!libraryOnly) {
           const current = loadBoards();
           const destination = target?.boardId ? current.boards.find((item) => item.id === target.boardId) : current.boards.find((item) => item.id === current.activeBoardId);
           const targetPad = target?.padId ? destination?.pads.find((item) => item.id === target.padId) : null;
           const addsPlacement = targetPad ? targetPad.clipId === null : true;
-          if (addsPlacement && usage.padPlacements >= FREE_LIMITS.padPlacements) {
-            pendingCreate.current = { target, initialAction };
-            setLimitDialog('padPlacements');
+          const occupied = destination ? usage.placementsByBoard[destination.id] ?? 0 : 0;
+          if (addsPlacement && destination && occupied >= FREE_LIMITS.padsPerBoard) {
+            pendingCreate.current = { target: { boardId: destination.id, ...(target?.padId ? { padId: target.padId, expectedClipId: target.expectedClipId } : {}) }, initialAction };
+            setLimitDialog({ kind: 'padsPerBoard', boardId: destination.id, current: occupied });
             return;
           }
         }
@@ -211,7 +235,7 @@ export default function App() {
     }
     setFlowHidden(false);
     setFlow({ target: libraryOnly ? null : target, key: Date.now(), initialAction, libraryOnly });
-  }, [dataReady]);
+  }, [dataReady, flow, flowHidden, resumeDraft]);
   const continueLibraryOnly = useCallback(() => {
     const request = pendingCreate.current;
     pendingCreate.current = null;
@@ -220,8 +244,6 @@ export default function App() {
   }, [startCreation]);
   const cancelCreation = useCallback(() => { setFlow(null); setFlowHidden(false); refresh(); }, [refresh]);
   const manageLibraryForDraft = useCallback(() => { draftReturnPage.current = page; setPage('library'); setFlowHidden(true); }, [page]);
-  const resumeDraft = useCallback(() => { setPage(draftReturnPage.current); setFlowHidden(false); }, []);
-
   const playClip = useCallback(async (clip: LocalClip, padId?: string, boardId?: string, protectedPlayback = false): Promise<void> => {
     try {
       if (clip.missing) throw new Error('This sound file is unavailable. Remove it from Library and import it again.');
@@ -260,24 +282,22 @@ export default function App() {
     try {
       const before = loadBoards();
       const destination = planNewClipAssignment(before, target);
-      const { boardId, padId } = destination;
-      if (boardId !== before.activeBoardId) selectBoard(boardId);
-      const updated = addClipToBoard(clip.id, boardId, target?.padId);
-      const assignedPadId = padId ?? updated.boards.find((item) => item.id === boardId)?.pads.at(-1)?.id;
-      if (!assignedPadId) throw new Error('Could not find the assigned pad.');
+      const { boardId } = destination;
+      const updated = addClipToBoard(clip.id, boardId, target?.padId, true);
+      const assignedPadId = resolveAssignedPad(updated, boardId, clip.id, target?.padId);
       setBoards(updated); setPage('board');
-      setBoardRevealRequest((previous) => ({ id: (previous?.id ?? 0) + 1, boardId, padId: assignedPadId }));
+      requestBoardReveal(boardId, assignedPadId);
       setClips(loadLocalClips()); setRetry(null); setError(!presentationSaved ? 'Sound saved, but its icon or color could not be stored.' : !artworkSaved ? 'Sound saved, but its artwork could not be stored.' : ''); return true;
     } catch (cause) {
       setClips(loadLocalClips());
-      if (cause instanceof QuotaExceededError && cause.kind === 'padPlacements') {
-        setRetry(null); setError('Saved to Library without a pad assignment. You can free a pad or upgrade to add it.'); setLimitDialog('padPlacements'); return true;
+      if (cause instanceof QuotaExceededError && cause.kind === 'padsPerBoard') {
+        setRetry(null); setError('Saved to Library without a pad assignment. You can free a pad or add it to another board with space.'); setLimitDialog({ kind: 'padsPerBoard', boardId: cause.boardId, current: cause.current }); return true;
       }
       setRetry({ clip, target });
       setError('Saved in Library; board assignment failed.');
       return false;
     }
-  }, []);
+  }, [requestBoardReveal]);
 
   const retryAssignment = useCallback(() => {
     if (!retry) return;
@@ -285,13 +305,11 @@ export default function App() {
       try {
         const before = loadBoards();
         const destination = planNewClipAssignment(before, retry.target ? { ...retry.target, expectedClipId: undefined } : null);
-        const { boardId, padId } = destination;
-        if (boardId !== before.activeBoardId) selectBoard(boardId);
-        const updated = addClipToBoard(retry.clip.id, boardId, retry.target?.padId);
-        const assignedPadId = padId ?? updated.boards.find((item) => item.id === boardId)?.pads.at(-1)?.id;
-        if (!assignedPadId) throw new Error('Could not find the assigned pad.');
+        const { boardId } = destination;
+        const updated = addClipToBoard(retry.clip.id, boardId, retry.target?.padId, true);
+        const assignedPadId = resolveAssignedPad(updated, boardId, retry.clip.id, retry.target?.padId);
         setBoards(updated); setPage('board');
-        setBoardRevealRequest((previous) => ({ id: (previous?.id ?? 0) + 1, boardId, padId: assignedPadId }));
+        requestBoardReveal(boardId, assignedPadId);
         setRetry(null); setError('');
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Board assignment still needs a retry.'); }
     };
@@ -305,7 +323,7 @@ export default function App() {
       }
     }
     assign();
-  }, [retry]);
+  }, [requestBoardReveal, retry]);
 
   if (onboardingState !== 'ready') return <SafeAreaProvider><SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top', 'bottom']}>
     <StatusBar style={isDark ? 'light' : 'dark'} />
@@ -314,12 +332,12 @@ export default function App() {
 
   return <SafeAreaProvider><SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top', 'bottom']}>
     <StatusBar style={isDark ? 'light' : 'dark'} />
-    <View style={styles.shell}>
+    <View style={[styles.shell, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]}>
       <BrandHeader theme={theme} optionsButtonRef={appOptionsButton} onOptions={toggleAppOptions} hidden={settingsVisible || page === 'pro'} />
       {page !== 'pro' && flow && flowHidden ? <Pressable accessibilityRole="button" onPress={resumeDraft} style={[styles.draftBanner, { backgroundColor: theme.surface, borderColor: theme.accent }]}><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>Your sound draft is waiting</Text><Text style={{ color: theme.accent, fontWeight: '900' }}>Resume</Text></Pressable> : null}
 
       <View style={{ flex: 1 }}>
-      <View style={[{ flex: 1, paddingBottom: page === 'pro' ? 0 : stopDockGeometry.clearance }, settingsVisible && page !== 'pro' && { display: 'none' }]} collapsable={false} pointerEvents={settingsVisible && page !== 'pro' ? 'none' : 'auto'} accessibilityElementsHidden={settingsVisible && page !== 'pro'} importantForAccessibility={settingsVisible && page !== 'pro' ? 'no-hide-descendants' : 'auto'}>
+      <View style={[{ flex: 1, paddingBottom: page === 'pro' ? 0 : stopDockGeometry.clearance, marginHorizontal: page === 'pro' ? -(windowWidth <= 365 ? 12 : 18) : 0 }, settingsVisible && page !== 'pro' && { display: 'none' }]} collapsable={false} pointerEvents={settingsVisible && page !== 'pro' ? 'none' : 'auto'} accessibilityElementsHidden={settingsVisible && page !== 'pro'} importantForAccessibility={settingsVisible && page !== 'pro' ? 'no-hide-descendants' : 'auto'}>
       {page === 'pro' ? <ProScreen theme={theme} billing={billing} entitlement={entitlement} onBack={closePro}
         onPurchase={() => { void purchasePro(); }} onRestore={() => { void restorePro(); }} onRetry={() => { void retryBilling(); }} /> : <>
       {error ? <View style={[styles.notice, { borderColor: retry ? theme.danger : theme.border, backgroundColor: theme.surface }]}>
@@ -330,7 +348,7 @@ export default function App() {
 
       {!dataReady ? <View style={styles.loadError}><Text style={{ color: theme.text, fontSize: 17, fontWeight: '800' }}>Your local library could not be opened.</Text>
         <Text style={{ color: theme.muted }}>{error || 'Try loading your Play data again.'} Your saved files have not been cleared.</Text><ActionButton label="Retry loading" onPress={refresh} theme={theme} variant="primary" /><ActionButton label="Open backup & restore" onPress={() => setSettingsVisible(true)} theme={theme} variant="secondary" /></View>
-        : page === 'board' ? <BoardScreen key={dataRevision} theme={theme} collection={boards} clips={clips} onChange={updateBoards} onQuotaExceeded={onQuotaExceeded} newBoardRequest={newBoardRequest} revealRequest={boardRevealRequest} onRevealHandled={(id) => setBoardRevealRequest((current) => current?.id === id ? null : current)}
+        : page === 'board' ? <BoardScreen key={dataRevision} theme={theme} collection={boards} clips={clips} onChange={updateBoards} onQuotaExceeded={onQuotaExceeded} newBoardRequest={newBoardRequest} manageBoardRequest={manageBoardRequest} revealRequest={boardRevealRequest} onRevealHandled={(id) => setBoardRevealRequest((current) => current?.id === id ? null : current)}
         onPlay={playClip} onCreate={(boardId, padId, initialAction) => {
           const expectedClipId = padId === undefined ? undefined : boards.boards.find((board) => board.id === boardId)?.pads.find((pad) => pad.id === padId)?.clipId;
           startCreation({ boardId, padId, expectedClipId }, initialAction);
@@ -346,14 +364,12 @@ export default function App() {
               if (!targetPad) throw new Error('The selected pad no longer exists.');
               if (targetPad.clipId !== null) throw new Error('The selected pad is no longer empty. Choose another free pad.');
             }
-            const firstAvailablePadId = targetBoard.pads.find((pad) => pad.clipId === null)?.id;
             const updated = addClipToBoard(clip.id, target.boardId, target.padId);
-            const assignedPadId = target.padId ?? firstAvailablePadId ?? updated.boards.find((board) => board.id === target.boardId)?.pads.at(-1)?.id;
-            if (!assignedPadId) throw new Error('Could not find the assigned pad.');
+            const assignedPadId = resolveAssignedPad(updated, target.boardId, clip.id, target.padId);
             stop();
             stopPad(`${target.boardId}:${assignedPadId}`);
             setBoards(updated);
-            setBoardRevealRequest((previous) => ({ id: (previous?.id ?? 0) + 1, boardId: target.boardId, padId: assignedPadId }));
+            requestBoardReveal(target.boardId, assignedPadId);
             setError('');
           }}
           onOpenLibrary={(target) => {
@@ -361,7 +377,7 @@ export default function App() {
             stop(); setAssignmentTarget(target ? { ...target, expectedClipId } : null); setPage('library');
           }} /> :
         page === 'editor' ? <EditorScreen theme={theme} onCreate={(initialAction) => startCreation(null, initialAction)} /> :
-        <LibraryScreen theme={theme} clips={clips} boards={boards} assignmentTarget={assignmentTarget} isPro={entitlement.tier === 'pro'} onPlay={(clip) => { void playClip(clip).catch(() => {}); }} onCreate={(initialAction) => startCreation(assignmentTarget, initialAction)} onPlaybackOptions={(clip) => setPlaybackSoundId(clip.id)}
+        <LibraryScreen theme={theme} clips={clips} boards={boards} assignmentTarget={assignmentTarget} isPro={entitlement.tier === 'pro'} onOpenPro={openPro} onPlay={(clip) => { void playClip(clip).catch(() => {}); }} onCreate={(initialAction) => startCreation(assignmentTarget, initialAction)} onPlaybackOptions={(clip) => setPlaybackSoundId(clip.id)}
           onImportSoundbites={async (signal) => { const result = await importSoundbites(signal); if (result) refresh(); return result; }}
           onChangeArtwork={(clip, artwork) => { try { if (artwork) commitDraftArtwork(clip.id, artwork, true); else clearLocalClipArtwork(clip.id); refresh(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not update this artwork.'); } finally { if (artwork) disposeDraftArtwork(artwork); } }}
           onRename={(clip, title) => { try { renameLocalClip(clip.id, title.trim()); refresh(); } catch (cause) { Alert.alert('Could not rename sound', cause instanceof Error ? cause.message : 'Try again.'); } }}
@@ -372,28 +388,35 @@ export default function App() {
             stopPad(clip.id);
             deleteLocalClip(clip.id); refresh();
           } catch (cause) { Alert.alert('Could not delete sound', cause instanceof Error ? cause.message : 'Try again.'); } }}
-          onAddToBoard={(clip, boardId, padId) => { try { stop(); if (padId) stopPad(`${boardId}:${padId}`); setBoards(addClipToBoard(clip.id, boardId, padId)); setPage('board'); setAssignmentTarget(null); setError(''); } catch (cause) { if (!onQuotaExceeded(cause as QuotaExceededError)) setError(cause instanceof Error ? cause.message : 'Could not add this sound to the board.'); } }}
+          onAddToBoard={(clip, boardId, padId) => { try {
+            const updated = addClipToBoard(clip.id, boardId, padId, true);
+            const assignedPadId = resolveAssignedPad(updated, boardId, clip.id, padId);
+            stop(); if (padId) stopPad(`${boardId}:${padId}`);
+            setBoards(updated); setPage('board'); setAssignmentTarget(null); requestBoardReveal(boardId, assignedPadId); setError('');
+          } catch (cause) { if (!onQuotaExceeded(cause as QuotaExceededError)) setError(cause instanceof Error ? cause.message : 'Could not add this sound to the board.'); } }}
           onAssignToTarget={(clip, target) => { try {
             const current = target.padId === undefined ? undefined : loadBoards().boards.find((board) => board.id === target.boardId)?.pads.find((pad) => pad.id === target.padId)?.clipId;
             if (target.padId !== undefined && target.expectedClipId !== undefined && current !== target.expectedClipId) throw new Error('The selected pad changed while you were browsing. Review the pad before trying again.');
+            const updated = addClipToBoard(clip.id, target.boardId, target.padId, true);
+            const assignedPadId = resolveAssignedPad(updated, target.boardId, clip.id, target.padId);
             stop(); if (target.padId) stopPad(`${target.boardId}:${target.padId}`);
-            setBoards(addClipToBoard(clip.id, target.boardId, target.padId)); setPage('board'); setAssignmentTarget(null); setError('');
+            setBoards(updated); setPage('board'); setAssignmentTarget(null); requestBoardReveal(target.boardId, assignedPadId); setError('');
           } catch (cause) { if (!onQuotaExceeded(cause as QuotaExceededError)) setError(cause instanceof Error ? cause.message : target.padId ? 'Could not add this sound to the selected pad.' : 'Could not add this sound to the board.'); } }} />}
       </>}
       </View>
       </View>
 
-      <SettingsModal visible={settingsVisible} theme={theme} appearance={appearance} bottomInset={stopDockGeometry.modalInset} usage={usage} billing={billing} entitlement={entitlement} onOpenPro={openPro} onRestorePro={() => { void restorePro(); }} onBusyChange={setSettingsBusy} onClose={() => setSettingsVisible(false)} onDataChanged={applyRestoredSettings}
+      <SettingsModal visible={settingsVisible} theme={theme} appearance={appearance} bottomInset={playback.active ? stopDockGeometry.modalInset : stopDockGeometry.modalInset - stopDockGeometry.clearance} usage={usage} boardNames={boards.boards.map(({ id, name }) => ({ id, name }))} selectedBoardId={boards.activeBoardId} billing={billing} entitlement={entitlement} onOpenPro={openPro} onRestorePro={() => { void restorePro(); }} onBusyChange={setSettingsBusy} onClose={() => setSettingsVisible(false)} onDataChanged={applyRestoredSettings}
         onAppearanceChange={(option) => { setAppearance(option); try { savePlayPreferences({ appearance: option }, isDeviceAudioCaptureSupported()); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save appearance preference.'); } }} />
 
       {flow ? <View pointerEvents={flowHidden || page === 'pro' ? 'none' : 'auto'} style={[styles.flowOverlay, { backgroundColor: theme.background }, (flowHidden || page === 'pro') && { display: 'none' }]}>
         {Platform.OS === 'ios'
-          ? <KeyboardAvoidingView style={styles.flow} behavior="padding"><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></KeyboardAvoidingView>
-          : <View style={styles.flow}><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></View>}
+          ? <KeyboardAvoidingView style={[styles.flow, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]} behavior="padding"><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></KeyboardAvoidingView>
+          : <View style={[styles.flow, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]}><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></View>}
       </View> : null}
 
       {playback.active ? <View pointerEvents="box-none" style={[styles.stopAllOverlay, { bottom: stopDockGeometry.bottom }]}><Pressable accessibilityRole="button" accessibilityLabel="Stop all sounds" onPress={stop} style={[styles.stopAll, { backgroundColor: theme.surface, borderColor: theme.danger }]}><Icon name="stop" size={17} color={theme.danger} /><Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12 }}>Stop all</Text></Pressable></View> : null}
-      {dataReady && page !== 'pro' ? <View style={[styles.bottomBar, { backgroundColor: theme.navSurface, borderColor: theme.border }]}>
+      {dataReady && page !== 'pro' ? <View style={[styles.bottomBar, { backgroundColor: theme.navSurface, borderColor: theme.border, marginHorizontal: -(windowWidth <= 365 ? 12 : 18) }]}>
         <NavButton label="Board" active={page === 'board'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'board') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('board'); }}><BoardIcon size={29} color={page === 'board' ? theme.accent : theme.muted} /></NavButton>
         <NavButton label="Editor" active={page === 'editor'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'editor') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('editor'); }}><EditorIcon size={29} color={page === 'editor' ? theme.accent : theme.muted} /></NavButton>
         <NavButton label="Library" active={page === 'library'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'library') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('library'); }}><LibraryIcon size={29} color={page === 'library' ? theme.accent : theme.muted} /></NavButton>
@@ -404,17 +427,16 @@ export default function App() {
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setAppOptionsMenu(false)} accessibilityRole="button" accessibilityLabel="Close app options" />
         <View style={[styles.optionsMenu, { left: appOptionsPosition.left, top: appOptionsPosition.top, backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Pressable accessibilityRole="button" onPress={() => { setAppOptionsMenu(false); setSettingsVisible(true); }} style={styles.optionsRow}>
-            <Icon name="spark" size={17} color={theme.accent} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Settings</Text>
+            <Icon name="settings" size={18} color={theme.text} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Playback &amp; settings</Text>
           </Pressable>
-          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.border }} />
           <Pressable accessibilityRole="button" onPress={() => { setAppOptionsMenu(false); requestNewBoard(); }} style={styles.optionsRow}>
-            <Icon name="plus" size={17} color={theme.accent} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>New board</Text>
+            <Icon name="plus" size={18} color={theme.text} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>New board</Text>
           </Pressable>
         </View>
       </View>
     </Modal>
     <ClipPlaybackOptionsModal visible={playbackSoundId !== null} soundId={playbackSoundId} soundName={clips.find((clip) => clip.id === playbackSoundId)?.title} theme={theme} isPro={entitlement.tier === 'pro'} onClose={closePlaybackOptions} onUpgrade={openPro} />
-    <ProLimitDialog visible={limitDialog !== null} kind={limitDialog} count={limitDialog ? usage[limitDialog === 'advancedPlayback' ? 'padPlacements' : limitDialog] : 0} limit={limitDialog === 'padPlacements' ? FREE_LIMITS.padPlacements : limitDialog === 'boards' ? FREE_LIMITS.boards : limitDialog === 'librarySounds' ? FREE_LIMITS.librarySounds : 0} theme={theme} billing={billing} canSaveLibraryOnly={Boolean(pendingCreate.current)} onClose={() => { pendingCreate.current = null; setLimitDialog(null); }} onUpgrade={openPro} onManage={goManageLimit} onLibraryOnly={continueLibraryOnly} />
+    <ProLimitDialog visible={limitDialog !== null} kind={limitDialog?.kind ?? null} boardName={limitDialog?.boardId ? boards.boards.find((board) => board.id === limitDialog.boardId)?.name : undefined} count={limitDialog?.kind === 'padsPerBoard' && limitDialog.boardId ? Math.max(limitDialog.current ?? 0, usage.placementsByBoard[limitDialog.boardId] ?? 0) : limitDialog?.kind === 'boards' ? usage.boards : limitDialog?.kind === 'librarySounds' ? usage.librarySounds : 0} limit={limitDialog?.kind === 'padsPerBoard' ? FREE_LIMITS.padsPerBoard : limitDialog?.kind === 'boards' ? FREE_LIMITS.boards : limitDialog?.kind === 'librarySounds' ? FREE_LIMITS.librarySounds : 0} theme={theme} billing={billing} canSaveLibraryOnly={Boolean(pendingCreate.current)} onClose={() => { pendingCreate.current = null; setLimitDialog(null); }} onUpgrade={openPro} onManage={goManageLimit} onLibraryOnly={continueLibraryOnly} />
   </SafeAreaView></SafeAreaProvider>;
 }
 
@@ -428,9 +450,9 @@ function NavButton({ label, active, theme, disabled = false, onPress, children }
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, shell: { flex: 1, paddingHorizontal: 23, paddingTop: 2, gap: 14 }, flow: { flex: 1, paddingHorizontal: 23, paddingTop: 8 }, flowOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }, draftBanner: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  appOptionsRoot: { flex: 1 }, optionsMenu: { position: 'absolute', width: 190, borderWidth: 1, borderRadius: 14, paddingVertical: 4, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 12, elevation: 14 }, optionsRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14 }, loadError: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 14, padding: 24 },
+  safe: { flex: 1 }, shell: { flex: 1, paddingHorizontal: 18, paddingTop: 2 }, flow: { flex: 1, paddingHorizontal: 18, paddingTop: 8 }, flowOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }, draftBanner: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  appOptionsRoot: { flex: 1 }, optionsMenu: { position: 'absolute', width: 176, borderWidth: 1, borderRadius: 14, paddingVertical: 6, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 12, elevation: 14 }, optionsRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 9 }, loadError: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 14, padding: 24 },
   notice: { minHeight: 50, borderRadius: 15, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7, alignItems: 'center', flexDirection: 'row', gap: 10 }, retryButton: { minHeight: 40, minWidth: 68, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  bottomBar: { height: BOARD_NAV_BAR_HEIGHT, borderTopWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 8, marginHorizontal: -23 }, navItem: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', gap: 2, paddingBottom: 8, position: 'relative' }, navIndicator: { position: 'absolute', bottom: 5, height: 4, width: 70, borderRadius: 2 },
-  stopAllOverlay: { position: 'absolute', left: 23, right: 23, height: 48, alignItems: 'center', justifyContent: 'center', zIndex: 12 }, stopAll: { minHeight: 48, alignSelf: 'center', borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  bottomBar: { height: BOARD_NAV_BAR_HEIGHT, borderTopWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginHorizontal: -18 }, navItem: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 10, paddingBottom: 15, position: 'relative' }, navIndicator: { position: 'absolute', bottom: 5, height: 4, width: 70, borderRadius: 2 },
+  stopAllOverlay: { position: 'absolute', left: 18, right: 18, height: 48, alignItems: 'center', justifyContent: 'center', zIndex: 12 }, stopAll: { minHeight: 48, alignSelf: 'center', borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
 });

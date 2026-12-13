@@ -44,8 +44,8 @@ const fakeReactNative = `export const Platform = { OS: 'android' };`;
 
 const fakeLocalAudio = `
 const state = globalThis.__recording;
-export async function openLocalAudioFile(file, signal, title) {
-  state.openCalls.push({ uri: file.uri, size: file.size, title });
+export async function openLocalAudioFile(file, signal, title, metadata, options) {
+  state.openCalls.push({ uri: file.uri, size: file.size, title, metadata, options });
   if (state.openGate) {
     await new Promise((resolve, reject) => {
       state.openGate.then(resolve, reject);
@@ -134,12 +134,13 @@ test('stopping transfers a source that remains usable by trim after recorder dis
   assert.equal(state.recorderOptions[0].maxFileSize, 32 * 1024 * 1024);
   assert.equal(state.recorderOptions[0].outputFormat, 'mpeg4');
   assert.equal('android' in state.recorderOptions[0], false);
-  assert.equal(state.recordOptions[0].forDuration, 300);
+  assert.equal(state.recordOptions[0].forDuration, 60);
   const source = await controller.stop();
   assert.equal(source.title, 'Microphone recording');
   assert.equal(state.openCalls.length, 1);
   assert.equal(state.openCalls[0].uri, state.outputUri);
   assert.equal(state.openCalls[0].title, 'Microphone recording');
+  assert.deepEqual(state.openCalls[0].options, { maxDurationMs: 60_000 });
   assert.equal(state.files.has(state.outputUri), false);
   await controller.dispose();
   await controller.cancel();

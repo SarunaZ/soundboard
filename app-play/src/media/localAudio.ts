@@ -43,6 +43,7 @@ type SourceRecord = {
   source: LocalAudioSource;
   directory: Directory;
   buffer: DecodedAudio | null;
+  visibleFrames: number;
   pcmBytes: number;
   render: RenderRecord | null;
   disposed: boolean;
@@ -230,8 +231,13 @@ export async function openLocalAudioFile(
   signal?: AbortSignal,
   titleOverride?: string,
   selectedMetadata?: { name?: string; mimeType?: string | null },
+  options?: { maxDurationMs?: number },
 ): Promise<LocalAudioSource> {
   assertNotAborted(signal);
+  const requestedMaxDurationMs = options?.maxDurationMs;
+  if (requestedMaxDurationMs !== undefined && (!Number.isFinite(requestedMaxDurationMs) || requestedMaxDurationMs <= 0 || requestedMaxDurationMs > MAX_LOCAL_AUDIO_SOURCE_MS)) {
+    throw new Error('The requested audio duration limit is invalid.');
+  }
   if (nativeDecodeOutstanding) throw new Error('Audio decoding is still finishing from a cancelled import. Wait and try again; restart the app if it never clears.');
   if (sourceOpenInProgress) throw new Error('An audio source is already being opened. Wait for it to finish before choosing another.');
   if (sources.size >= MAX_RETAINED_EDITOR_SOURCES) throw new Error('Close the current and previous audio drafts before opening another source.');
@@ -287,19 +293,26 @@ export async function openLocalAudioFile(
         ? 'Audio sources must be 5 minutes or shorter.'
         : 'The selected file returned inconsistent duration information.');
     }
+    // Encoded microphone recordings can include a small AAC tail after the
+    // recorder's 60-second stop. Keep the source playable and editable through
+    // the requested duration while leaving ordinary imports at their full EOF.
+    const visibleFrames = requestedMaxDurationMs === undefined
+      ? buffer.length
+      : Math.min(buffer.length, Math.floor(requestedMaxDurationMs * buffer.sampleRate / 1000));
+    const visibleDurationMs = visibleFrames / buffer.sampleRate * 1000;
     const channelData = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
-    const peaks = await waveformPeaks(channelData, buffer.length, LOCAL_AUDIO_WAVEFORM_BINS, signal);
+    const peaks = await waveformPeaks(channelData, visibleFrames, LOCAL_AUDIO_WAVEFORM_BINS, signal);
     assertNotAborted(signal);
 
     const source: LocalAudioSource = {
       id,
       uri: stagedFile.uri,
       title: titleOverride === undefined ? importTitleFromFilename(originalName) : normalizedTitleOverride(titleOverride),
-      durationMs: Math.round(decodedDurationMs),
+      durationMs: Math.round(visibleDurationMs),
       peaks,
     };
     const record: SourceRecord = {
-      source, directory, buffer, pcmBytes: decodedPcmBytes, render: null, disposed: false,
+      source, directory, buffer, visibleFrames, pcmBytes: decodedPcmBytes, render: null, disposed: false,
       rendering: false, saving: 0, operations: new Set(), controllers: new Set(), cleanupPromise: null,
     };
     sources.set(id, record);
@@ -376,9 +389,9 @@ export async function renderLocalAudioRange(
     // rounded full-source endpoint maps to the actual EOF, including sources
     // shorter than 100 ms whose displayed duration rounds down.
     const endFrame = endMs >= source.durationMs
-      ? buffer.length
-      : Math.min(buffer.length, Math.round(endMs * buffer.sampleRate / 1000));
-    const startFrame = Math.min(buffer.length, Math.round(startMs * buffer.sampleRate / 1000));
+      ? record.visibleFrames
+      : Math.min(record.visibleFrames, Math.round(endMs * buffer.sampleRate / 1000));
+    const startFrame = Math.min(record.visibleFrames, Math.round(startMs * buffer.sampleRate / 1000));
     const frameCount = endFrame - startFrame;
     const actualDurationMs = Number((frameCount * 1000 / buffer.sampleRate).toFixed(6));
     const minimumMs = Math.min(MIN_LOCAL_AUDIO_RENDER_MS, buffer.length / buffer.sampleRate * 1000);
@@ -415,6 +428,17 @@ export async function renderLocalAudioRange(
       record.rendering = false;
     }
   });
+}
+
+/** Remove a rendered selection as soon as its range is changed. */
+export async function invalidateLocalAudioRender(source: LocalAudioSource, render?: LocalAudioRender): Promise<void> {
+  const record = sources.get(source.id);
+  assertSource(record, source);
+  if (record.rendering || record.saving > 0) throw new Error('Wait for the current audio operation to finish.');
+  const current = record.render;
+  if (!current || (render && current.result.uri !== render.uri)) return;
+  if (current.file.exists) current.file.delete();
+  record.render = null;
 }
 
 /** Save only the current render belonging to this source into the private library. */

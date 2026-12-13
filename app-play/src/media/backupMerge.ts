@@ -16,8 +16,9 @@ export interface BackupMergeResult extends BackupMergeInput { importedClipIds: s
 const DEFAULT_BOARD_ID = '00000000-0000-4000-8000-000000000001';
 
 function isMain(board: Board): boolean {
-  const name = board.name.trim().toLowerCase();
-  return board.id === DEFAULT_BOARD_ID || name === 'main' || name === 'main stage';
+  // Board names are user-editable labels. Only the stable seeded ID identifies
+  // the shared default board; legacy/custom boards named Main remain distinct.
+  return board.id === DEFAULT_BOARD_ID;
 }
 
 function assignmentKey(pad: BoardPad): string {
@@ -117,6 +118,30 @@ function mergeBoards(existing: BoardCollection, backup: BoardCollection): BoardC
 
   const boardIds = new Set(boards.map(({ id }) => id));
   const fingerprint = (board: Board) => JSON.stringify({ ...board, id: undefined });
+  const existingNonMain = existing.boards.filter((board) => !isMain(board));
+  const existingFingerprintById = new Map<string, string>();
+  const existingFingerprintCounts = new Map<string, number>();
+  for (const board of existingNonMain) {
+    const key = fingerprint(board);
+    existingFingerprintById.set(board.id, key);
+    existingFingerprintCounts.set(key, (existingFingerprintCounts.get(key) ?? 0) + 1);
+  }
+
+  const importedNonMain = backup.boards.filter((board) => !isMain(board));
+  const importedFingerprints = new Map(importedNonMain.map((board) => [board, fingerprint(board)]));
+  const matchedIncoming = new Set<Board>();
+
+  // First reserve every exact ID-and-content match, regardless of backup order.
+  // Otherwise an earlier content-only match could consume the identical peer
+  // and force a later exact-ID board to be remapped unnecessarily.
+  for (const board of importedNonMain) {
+    const key = importedFingerprints.get(board)!;
+    if (existingFingerprintById.get(board.id) === key) {
+      matchedIncoming.add(board);
+      existingFingerprintCounts.set(key, existingFingerprintCounts.get(key)! - 1);
+    }
+  }
+
   for (const board of backup.boards) {
     if (isMain(board)) {
       if (!hasExistingMain && board === importedMain[0] && mergedCanonical) {
@@ -125,7 +150,13 @@ function mergeBoards(existing: BoardCollection, backup: BoardCollection): BoardC
       }
       continue;
     }
-    if (existing.boards.some((current) => !isMain(current) && fingerprint(current) === fingerprint(board))) continue;
+    if (matchedIncoming.has(board)) continue;
+    const key = importedFingerprints.get(board)!;
+    const remaining = existingFingerprintCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      existingFingerprintCounts.set(key, remaining - 1);
+      continue;
+    }
     if (!boardIds.has(board.id)) {
       boardIds.add(board.id);
       boards.push(board);

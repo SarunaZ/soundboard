@@ -28,6 +28,7 @@ internal class DeviceAudioCaptureService : Service() {
     const val EXTRA_RESULT_CODE = "projectionResultCode"
     const val EXTRA_RESULT_DATA = "projectionResultData"
     internal const val CHANNEL = "device_audio_capture"
+    private const val MAX_CAPTURE_DURATION_MS = 60_000L
     private const val NOTIFICATION_ID = 9032
   }
 
@@ -48,8 +49,8 @@ internal class DeviceAudioCaptureService : Service() {
       if (stopping.get()) return
       val elapsed = SystemClock.elapsedRealtime() - startedAt
       if (!notificationsEnabled(this@DeviceAudioCaptureService)) finish(false, "notification-disabled")
-      else if (elapsed >= 120_000) finish(false, "duration-limit")
-      else handler.postDelayed(this, 1_000)
+      else if (elapsed >= MAX_CAPTURE_DURATION_MS) finish(false, "duration-limit")
+      else handler.postDelayed(this, 250)
     }
   }
 
@@ -122,14 +123,15 @@ internal class DeviceAudioCaptureService : Service() {
     check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "Could not initialize playback capture" }
     val file = CaptureStatus.newRecording(this, sessionId!!)
     output = file
-    val wav = PcmWavWriter(file, rate, maxDataBytes = 32L * 1024 * 1024 - 44)
+    val maxFrames = rate * MAX_CAPTURE_DURATION_MS / 1_000
+    val wav = PcmWavWriter(file, rate, maxDataBytes = 32L * 1024 * 1024 - 44, maxFrames = maxFrames)
     writer = wav
     audioRecord.startRecording()
     check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Playback capture did not start" }
     startedAt = SystemClock.elapsedRealtime()
     check(CaptureStatus.transition(this, sessionId!!, setOf("preparing"), mapOf("state" to "recording", "elapsedMs" to 0L))) { "Capture session was cancelled before recording began" }
     updateNotification()
-    handler.postDelayed(deadlineCheck, 1_000)
+    handler.postDelayed(deadlineCheck, 250)
     val readThread = Thread({ readLoop(audioRecord, wav, sessionId!!) }, "DeviceAudioCapture")
     worker = readThread
     readThread.start()
@@ -142,12 +144,18 @@ internal class DeviceAudioCaptureService : Service() {
         val count = audioRecord.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
         if (stopping.get() || sessionId != ownerSession) return
         if (count < 0) throw IllegalStateException("Audio capture read failed ($count)")
+        val elapsedBeforeWrite = SystemClock.elapsedRealtime() - startedAt
+        if (elapsedBeforeWrite >= MAX_CAPTURE_DURATION_MS) {
+          finish(false, "duration-limit")
+          return
+        }
         if (count > 0) wav.write(samples, count)
         if (stopping.get() || sessionId != ownerSession) return
         val elapsed = SystemClock.elapsedRealtime() - startedAt
         if (!stopping.get() && sessionId == ownerSession) CaptureStatus.transition(this, ownerSession, setOf("recording"), mapOf("elapsedMs" to elapsed))
-        if (elapsed >= 120_000 || wav.frames * 2 + 44 >= 32L * 1024 * 1024) {
-          finish(false, if (elapsed >= 120_000) "duration-limit" else "size-limit")
+        val maxFrames = wav.sampleRate * MAX_CAPTURE_DURATION_MS / 1_000
+        if (elapsed >= MAX_CAPTURE_DURATION_MS || wav.frames >= maxFrames || wav.frames * 2 + 44 >= 32L * 1024 * 1024) {
+          finish(false, if (elapsed >= MAX_CAPTURE_DURATION_MS || wav.frames >= maxFrames) "duration-limit" else "size-limit")
           return
         }
       }

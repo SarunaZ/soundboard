@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, BackHandler, Linking, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, Linking, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import appConfig from '../../app.json';
 import openSourceNotices from '../data/openSourceNotices.json';
 import { loadPlayPreferences, savePlayPreferences } from '../data/preferences';
@@ -9,7 +9,7 @@ import { isDeviceAudioCaptureSupported } from '../media/deviceAudioCapture';
 import { ActionButton } from './controls';
 import { Icon } from './Icons';
 import type { Theme, ThemeName } from './theme';
-import { themeNames, themes } from './theme';
+import { themes } from './theme';
 import { openPrivacyPolicy as launchPrivacyPolicy } from '../onboarding/privacyLink';
 import { openFeedback } from '../onboarding/feedback';
 import { FREE_LIMITS, type Usage } from '../monetization/limits';
@@ -17,10 +17,25 @@ import type { BillingSnapshot } from '../monetization/playBilling';
 import type { EntitlementState } from '../monetization/entitlements';
 import { getUsage } from '../data/usage';
 import { backupRestoreMessage } from './backupRestoreCopy';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export function SettingsModal({ visible, theme, appearance, bottomInset = 78, usage, billing, entitlement, onOpenPro, onRestorePro, onAppearanceChange, onDataChanged, onBusyChange, onClose }: {
-  visible: boolean; theme: Theme; appearance: ThemeName; bottomInset?: number; usage: Usage; billing: BillingSnapshot; entitlement: EntitlementState; onOpenPro: () => void; onRestorePro: () => void; onAppearanceChange: (value: ThemeName) => void; onDataChanged: () => void; onBusyChange: (busy: boolean) => void; onClose: () => void;
+const themePickerOrder: ThemeName[] = ['Peach', 'Mint', 'Snow', 'Ice', 'Vanilla', 'Chocolate', 'Grape', 'Nut', 'Blackberry'];
+
+function mixHex(foreground: string, background: string, foregroundWeight: number): string {
+  const front = foreground.match(/^#([\da-f]{6})$/i)?.[1];
+  const back = background.match(/^#([\da-f]{6})$/i)?.[1];
+  if (!front || !back) return background;
+  return `#${[0, 2, 4].map((offset) => Math.round(
+    parseInt(back.slice(offset, offset + 2), 16) * (1 - foregroundWeight)
+      + parseInt(front.slice(offset, offset + 2), 16) * foregroundWeight,
+  ).toString(16).padStart(2, '0')).join('')}`;
+}
+
+export function SettingsModal({ visible, theme, appearance, bottomInset = 78, usage, boardNames, selectedBoardId, billing, entitlement, onOpenPro, onRestorePro, onAppearanceChange, onDataChanged, onBusyChange, onClose }: {
+  visible: boolean; theme: Theme; appearance: ThemeName; bottomInset?: number; usage: Usage; boardNames: Array<{ id: string; name: string }>; selectedBoardId: string; billing: BillingSnapshot; entitlement: EntitlementState; onOpenPro: () => void; onRestorePro: () => void; onAppearanceChange: (value: ThemeName) => void; onDataChanged: () => void; onBusyChange: (busy: boolean) => void; onClose: () => void;
 }) {
+  const { width: windowWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [masterVolume, setMasterVolumeValue] = useState(1);
   const [railWidth, setRailWidth] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -81,6 +96,12 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
   }
 
   const percent = Math.round(masterVolume * 100);
+  const isPro = entitlement.tier === 'pro';
+  const focusedBoard = boardNames.find((board) => board.id === selectedBoardId) ?? boardNames[0];
+  const focusedPads = focusedBoard ? usage.placementsByBoard[focusedBoard.id] ?? 0 : 0;
+  const padLimit = isPro ? '∞' : FREE_LIMITS.padsPerBoard;
+  const padFill = isPro ? 100 : Math.min(100, focusedPads / FREE_LIMITS.padsPerBoard * 100);
+  const localizedPrice = billing.availability === 'available' ? billing.localizedPrice : null;
   const version = appConfig.expo.version;
   const noticePageSize = 12;
   const filteredNotices = useMemo(() => {
@@ -92,7 +113,9 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
   const visibleNotices = filteredNotices.slice(noticePage * noticePageSize, (noticePage + 1) * noticePageSize);
   const selectedNotice = visibleNotices.find((notice) => `${notice.name}@${notice.version}` === selectedNoticeKey) ?? visibleNotices[0] ?? null;
   if (!visible) return null;
-  return <View style={[styles.screen, { backgroundColor: theme.background, bottom: bottomInset }]}>
+  const horizontalInset = windowWidth <= 365 ? 12 : 18;
+  return <>
+  <View style={[styles.screen, { backgroundColor: theme.background, bottom: bottomInset, paddingHorizontal: horizontalInset }]}>
     <View style={styles.pageHeader}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to soundboard" disabled={busy} onPress={onClose}
         style={[styles.backButton, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -113,18 +136,15 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
           <Text accessibilityLiveRegion="polite" style={[styles.readout, { color: theme.accent }]}>{percent}%</Text>
         </View>
         <View style={styles.sliderRow}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Decrease master volume" disabled={busy} onPress={() => saveMaster(masterVolume - 0.05)}
-            style={[styles.step, { backgroundColor: theme.surfaceAlt }]}><Text style={{ color: theme.text, fontSize: 22 }}>−</Text></Pressable>
           <View accessibilityRole="adjustable" accessibilityLabel="Master volume" accessibilityValue={{ min: 0, max: 100, now: percent, text: `${percent} percent` }} accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
             onAccessibilityAction={(event) => saveMaster(masterVolume + (event.nativeEvent.actionName === 'increment' ? 0.05 : -0.05))}
             onTouchMove={(event) => saveMaster(event.nativeEvent.locationX / Math.max(1, railWidth))}
             onTouchEnd={(event) => saveMaster(event.nativeEvent.locationX / Math.max(1, railWidth))}
-            onLayout={(event) => setRailWidth(event.nativeEvent.layout.width)} style={[styles.rail, { backgroundColor: theme.surfaceAlt }]}>
+            onLayout={(event) => setRailWidth(event.nativeEvent.layout.width)} style={styles.rail}>
+            <View pointerEvents="none" style={[styles.railTrack, { backgroundColor: theme.surfaceAlt }]} />
             <View pointerEvents="none" style={[styles.railFill, { width: `${percent}%`, backgroundColor: theme.accent }]} />
             <View pointerEvents="none" style={[styles.thumb, { left: `${percent}%`, backgroundColor: theme.accent }]} />
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Increase master volume" disabled={busy} onPress={() => saveMaster(masterVolume + 0.05)}
-            style={[styles.step, { backgroundColor: theme.surfaceAlt }]}><Text style={{ color: theme.text, fontSize: 22 }}>+</Text></Pressable>
         </View>
         <Text style={[styles.helper, { color: theme.muted }]}>Adjust soundboard loudness without changing your phone volume.</Text>
       </View>
@@ -136,14 +156,47 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
           <Icon name="spark" size={20} color={theme.accent} />
           <Text style={[styles.rowTitle, { color: theme.text }]}>Theme</Text>
           <Text style={[styles.currentTheme, { color: theme.muted }]}>{appearance}</Text>
-          <Text style={[styles.chevron, { color: theme.accent }]}>{showThemes ? '⌃' : '→'}</Text>
+          <View style={styles.themeArrow}><Icon name="arrow-right" size={20} color={theme.accent} /></View>
         </Pressable>
-        {showThemes ? <View style={styles.themeGrid}>{themeNames.map((name) => <Pressable key={name} accessibilityRole="button" accessibilityState={{ selected: name === appearance }} accessibilityLabel={`${name} theme`} onPress={() => onAppearanceChange(name)}
-          style={[styles.themeChoice, { backgroundColor: theme.surfaceAlt, borderColor: name === appearance ? theme.accent : theme.border }]}>
-          <View style={[styles.swatch, { backgroundColor: themes[name].background, borderColor: themes[name].border }]} />
-          <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '700', flex: 1, flexShrink: 1 }}>{name}</Text>
-          {name === appearance ? <Text accessibilityLabel="Selected" style={{ color: theme.accent, fontWeight: '900' }}>✓</Text> : null}
-        </Pressable>)}</View> : null}
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <CardHeading icon="spark" title="Stimmyz Pro" subtitle={entitlement.tier === 'pro' ? 'Pro is active' : 'More room and advanced playback'} theme={theme} />
+        <View style={[styles.divider, { backgroundColor: theme.border }]} />
+        <Pressable accessibilityRole="button" accessibilityLabel={isPro ? 'View Stimmyz Pro benefits' : `Unlock Stimmyz Pro${localizedPrice ? `, ${localizedPrice}, one-time payment` : ''}`} onPress={onOpenPro}
+          style={[styles.proOffer, { backgroundColor: mixHex(theme.accent, theme.surface, 0.16), borderColor: mixHex(theme.accent, theme.border, 0.32), experimental_backgroundImage: `linear-gradient(115deg, ${mixHex(theme.accent, theme.surface, 0.16)} 0%, ${theme.surface} 100%)` }]}>
+          <View style={[styles.proOfferIcon, { backgroundColor: '#a4b5f6', experimental_backgroundImage: 'radial-gradient(circle at 52% 0%, #f9a0c5 0%, transparent 73%), radial-gradient(circle at 100% 55%, #f9d794 0%, transparent 70%), radial-gradient(circle at 50% 100%, #9de1d1 0%, transparent 72%)' }]}><Text style={styles.proOfferStar}>✦</Text></View>
+          <View style={styles.proOfferCopy}>
+            <Text style={[styles.proOfferTitle, { color: theme.text }]}>{isPro ? 'Stimmyz Pro is active' : 'Unlock your whole sound universe'}</Text>
+            <Text numberOfLines={2} style={[styles.proOfferSubtitle, { color: theme.muted }]}>{isPro ? 'Unlimited product capacity and advanced playback' : `Unlimited pads, boards & sounds${localizedPrice ? ` · ${localizedPrice}` : ''}`}</Text>
+          </View>
+          <Icon name="arrow-right" size={20} color={theme.accent} />
+        </Pressable>
+        {focusedBoard ? <>
+          <View style={styles.padQuotaHeading}>
+            <Text numberOfLines={1} style={[styles.padQuotaLabel, { color: theme.muted }]}>Pads · {focusedBoard.name}</Text>
+            <Text accessibilityLiveRegion="polite" style={[styles.padQuotaCount, { color: theme.text }]}>{focusedPads} / {padLimit}</Text>
+          </View>
+          <View accessibilityLabel={`${focusedBoard.name}: ${focusedPads} of ${padLimit} pads`} style={[styles.padQuotaTrack, { backgroundColor: theme.surfaceAlt }]}>
+            <View style={[styles.padQuotaFill, { width: `${padFill}%`, backgroundColor: theme.accent, experimental_backgroundImage: `linear-gradient(90deg, ${theme.softGradient[0]} 0%, ${theme.accent} 100%)` }]} />
+          </View>
+        </> : null}
+        <View accessibilityLabel="Pad placements by board" style={styles.boardUsageGrid}>
+          {boardNames.map((board) => {
+            const selected = board.id === (focusedBoard?.id ?? selectedBoardId);
+            const count = usage.placementsByBoard[board.id] ?? 0;
+            return <View key={board.id} accessible accessibilityLabel={`${board.name}: ${count} of ${padLimit} pads${selected ? ', selected board' : ''}`} style={[styles.boardUsageChip, { backgroundColor: selected ? theme.surfaceAlt : theme.surface, borderColor: selected ? theme.accent : theme.border }]}>
+              <Text numberOfLines={1} style={[styles.boardUsageName, { color: theme.text }]}>{board.name}</Text>
+              <Text style={[styles.boardUsageCount, { color: selected ? theme.accent : theme.muted }]}>{count} / {padLimit}</Text>
+            </View>;
+          })}
+        </View>
+        <View style={styles.usageRows}>
+          <Text style={[styles.helper, { color: theme.muted }]}>Boards <Text style={{ color: theme.text, fontWeight: '900' }}>{usage.boards} / {isPro ? '∞' : FREE_LIMITS.boards}</Text></Text>
+          <Text style={[styles.helper, { color: theme.muted }]}>Library <Text style={{ color: theme.text, fontWeight: '900' }}>{usage.librarySounds} / {isPro ? '∞' : FREE_LIMITS.librarySounds}</Text></Text>
+        </View>
+        <ActionButton label={billing.busy ? 'Checking purchase…' : 'Restore purchase'} onPress={onRestorePro} theme={theme} variant="secondary" disabled={billing.busy} />
+        {billing.message ? <Text accessibilityLiveRegion="polite" style={[styles.helper, { color: theme.muted }]}>{billing.message}</Text> : null}
       </View>
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -153,19 +206,6 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
           <ActionButton label={busy ? 'Working…' : 'Export backup'} onPress={() => void backup('export')} theme={theme} variant="secondary" disabled={busy} icon="↥" buttonStyle={styles.backupButton} />
           <ActionButton label={busy ? 'Working…' : 'Import backup'} onPress={() => void backup('import')} theme={theme} variant="secondary" disabled={busy} icon="↧" buttonStyle={styles.backupButton} />
         </View>
-      </View>
-
-      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <CardHeading icon="spark" title="Stimmyz Pro" subtitle={entitlement.tier === 'pro' ? 'Pro is active' : 'More room and advanced playback'} theme={theme} />
-        <View style={[styles.divider, { backgroundColor: theme.border }]} />
-        <View style={styles.usageRows}>
-          <Text style={[styles.helper, { color: theme.muted }]}>Pads {usage.padPlacements} / {entitlement.tier === 'pro' ? '∞' : FREE_LIMITS.padPlacements}</Text>
-          <Text style={[styles.helper, { color: theme.muted }]}>Boards {usage.boards} / {entitlement.tier === 'pro' ? '∞' : FREE_LIMITS.boards}</Text>
-          <Text style={[styles.helper, { color: theme.muted }]}>Library {usage.librarySounds} / {entitlement.tier === 'pro' ? '∞' : FREE_LIMITS.librarySounds}</Text>
-        </View>
-        <ActionButton label={entitlement.tier === 'pro' ? 'View Pro benefits' : 'Explore Stimmyz Pro'} onPress={onOpenPro} theme={theme} variant="secondary" />
-        <ActionButton label={billing.busy ? 'Checking purchase…' : 'Restore purchase'} onPress={onRestorePro} theme={theme} variant="secondary" disabled={billing.busy} />
-        {billing.message ? <Text accessibilityLiveRegion="polite" style={[styles.helper, { color: theme.muted }]}>{billing.message}</Text> : null}
       </View>
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -244,7 +284,30 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
       </View>
       <View style={{ height: 12 }} />
     </ScrollView>
-  </View>;
+  </View>
+  <Modal visible={showThemes} transparent animationType="slide" onRequestClose={() => setShowThemes(false)} statusBarTranslucent>
+    <View style={styles.themeScrim}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Close theme picker" onPress={() => setShowThemes(false)} style={StyleSheet.absoluteFill} />
+      <View style={[styles.themeSheet, { backgroundColor: theme.surface, borderColor: theme.border, paddingBottom: Math.max(27, insets.bottom + 12) }]}>
+        <View style={styles.themeSheetHeading}>
+          <Text accessibilityRole="header" style={[styles.themeSheetTitle, { color: theme.text }]}>Choose your mood <Text style={{ color: theme.accent }}>✦</Text></Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close theme picker" onPress={() => setShowThemes(false)} style={styles.themeSheetClose}><Icon name="close" size={21} color={theme.text} /></Pressable>
+        </View>
+        <Text style={[styles.themeSheetCopy, { color: theme.muted }]}>Nine Stimmyz themes. Your sound pad artwork and sizing stay the same.</Text>
+        <ScrollView style={styles.themeOptionsScroll} contentContainerStyle={styles.themeGrid} showsVerticalScrollIndicator={false}>
+          {themePickerOrder.map((name) => <Pressable key={name} accessibilityRole="button" accessibilityState={{ selected: name === appearance }} accessibilityLabel={`${name} theme`} onPress={() => onAppearanceChange(name)}
+            style={[styles.themeChoice, { backgroundColor: theme.surfaceAlt, borderColor: name === appearance ? theme.accent : theme.border }]}>
+            <View style={[styles.swatch, { backgroundColor: themes[name].background, borderColor: 'rgba(136,136,136,0.13)' }]} />
+            <View style={styles.themeChoiceLabelRow}><Text numberOfLines={1} style={[styles.themeChoiceLabel, { color: theme.text }]}>{name}</Text>{name === appearance ? <Text accessibilityLabel="Selected" style={{ color: theme.accent, fontSize: 12, fontWeight: '900' }}>✓</Text> : null}</View>
+          </Pressable>)}
+        </ScrollView>
+        <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={() => setShowThemes(false)} style={[styles.themeDone, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+          <Text style={[styles.themeDoneLabel, { color: theme.text }]}>Done</Text>
+        </Pressable>
+      </View>
+    </View>
+  </Modal>
+  </>;
 }
 
 function CardHeading({ icon, title, subtitle, theme }: { icon: 'music' | 'spark' | 'file'; title: string; subtitle: string; theme: Theme }) {
@@ -255,15 +318,15 @@ function CardHeading({ icon, title, subtitle, theme }: { icon: 'music' | 'spark'
 }
 
 const styles = StyleSheet.create({
-  screen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 78, zIndex: 10, paddingHorizontal: 23 },
-  pageHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 66, marginBottom: 2 },
-  backButton: { width: 48, height: 48, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  screen: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 78, zIndex: 10, paddingTop: 10, paddingHorizontal: 18 },
+  pageHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 53, marginTop: 0, marginBottom: 6 },
+  backButton: { width: 44, height: 44, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   titleGroup: { flex: 1, justifyContent: 'center' },
   eyebrow: { fontSize: 10, letterSpacing: 1.1, fontWeight: '900', lineHeight: 15 },
-  pageTitle: { fontSize: 28, lineHeight: 32, fontWeight: '900', includeFontPadding: false },
+  pageTitle: { fontSize: 29, lineHeight: 34, fontWeight: '900', includeFontPadding: false },
   scroll: { flex: 1, minHeight: 0 },
-  content: { gap: 12, paddingBottom: 14 },
-  card: { borderWidth: 1, borderRadius: 21, padding: 15, gap: 12 },
+  content: { paddingBottom: 26 },
+  card: { borderWidth: 1, borderRadius: 21, paddingTop: 15, paddingHorizontal: 15, paddingBottom: 7, gap: 12, marginBottom: 14 },
   cardHeading: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 11 },
   headingIcon: { width: 26, alignItems: 'center', justifyContent: 'center' },
   headingText: { flex: 1 },
@@ -273,21 +336,36 @@ const styles = StyleSheet.create({
   volumeHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 28 },
   label: { fontSize: 14, fontWeight: '800' },
   readout: { fontSize: 14, fontWeight: '900' },
-  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  step: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  rail: { height: 48, flex: 1, borderRadius: 24, justifyContent: 'center' },
-  railFill: { position: 'absolute', left: 0, top: 20, height: 8, borderRadius: 4 },
-  thumb: { position: 'absolute', top: 13, marginLeft: -12, width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#FFFFFF' },
+  sliderRow: { flexDirection: 'row', alignItems: 'center' },
+  rail: { height: 48, flex: 1, justifyContent: 'center' },
+  railTrack: { position: 'absolute', left: 0, right: 0, top: 21, height: 6, borderRadius: 3 },
+  railFill: { position: 'absolute', left: 0, top: 21, height: 6, borderRadius: 3 },
+  thumb: { position: 'absolute', top: 16, marginLeft: -8, width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: '#FFFFFF' },
   helper: { fontSize: 12, lineHeight: 17 },
-  usageRows: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  usageRows: { flexDirection: 'row', flexWrap: 'wrap', gap: 15 },
+  proOffer: { minHeight: 68, borderWidth: 1, borderRadius: 15, paddingHorizontal: 9, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  proOfferIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, proOfferStar: { color: '#FFFFFF', fontSize: 20, lineHeight: 24, fontWeight: '900' }, proOfferCopy: { flex: 1, minWidth: 0 }, proOfferTitle: { fontSize: 13, lineHeight: 16, fontWeight: '900' }, proOfferSubtitle: { fontSize: 10, lineHeight: 14, marginTop: 1 },
+  padQuotaHeading: { minHeight: 23, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, padQuotaLabel: { flex: 1, minWidth: 0, fontSize: 11, fontWeight: '700' }, padQuotaCount: { fontSize: 11, fontWeight: '900' }, padQuotaTrack: { height: 7, borderRadius: 4, overflow: 'hidden' }, padQuotaFill: { height: '100%', borderRadius: 4 },
+  boardUsageGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 }, boardUsageChip: { width: '31%', minWidth: 82, minHeight: 50, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 7, paddingVertical: 6, justifyContent: 'center', gap: 2 }, boardUsageName: { fontSize: 10, lineHeight: 13, fontWeight: '800' }, boardUsageCount: { fontSize: 10, lineHeight: 13, fontWeight: '900' },
   policyLink: { minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 },
   rowButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 2 },
   rowTitle: { fontSize: 14, fontWeight: '800', flexShrink: 1 },
-  currentTheme: { fontSize: 12, marginLeft: 'auto' },
-  chevron: { minWidth: 24, textAlign: 'right', fontSize: 21, fontWeight: '600' },
-  themeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  themeChoice: { width: '47%', minHeight: 52, borderWidth: 1.5, borderRadius: 13, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 7 },
-  swatch: { width: 22, height: 22, borderRadius: 7, borderWidth: 1 },
+  currentTheme: { fontSize: 12 },
+  themeArrow: { marginLeft: 'auto', minWidth: 24, alignItems: 'flex-end' },
+  chevron: { minWidth: 24, marginLeft: 'auto', textAlign: 'right', fontSize: 21, fontWeight: '600' },
+  themeScrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(11,7,37,0.6)' },
+  themeSheet: { width: '100%', maxHeight: '82%', borderTopLeftRadius: 25, borderTopRightRadius: 25, paddingHorizontal: 19, paddingTop: 21, paddingBottom: 27 },
+  themeSheetHeading: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  themeSheetTitle: { fontSize: 20, lineHeight: 26, fontWeight: '900' },
+  themeSheetClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  themeSheetCopy: { fontSize: 12, lineHeight: 17, marginTop: 0 },
+  themeOptionsScroll: { flexGrow: 0, flexShrink: 1, marginTop: 18, marginBottom: 18 },
+  themeGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 9 },
+  themeChoice: { width: '31.5%', minHeight: 84, borderWidth: 1.5, borderRadius: 13, paddingHorizontal: 7, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', gap: 7 },
+  swatch: { width: 62, height: 37, maxWidth: '100%', borderRadius: 9, borderWidth: 1 },
+  themeChoiceLabelRow: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
+  themeChoiceLabel: { fontSize: 12, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
+  themeDone: { minHeight: 44, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' }, themeDoneLabel: { fontSize: 13, fontWeight: '700' },
   backupActions: { flexDirection: 'row', gap: 8 },
   backupButton: { flex: 1, minWidth: 0, minHeight: 50, paddingHorizontal: 8 },
   aboutDetails: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, gap: 7 },

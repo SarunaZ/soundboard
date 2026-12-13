@@ -21,7 +21,11 @@ function nextPreferencesFile(): File {
 }
 
 export function defaultPlayPreferences(deviceAudioSupported = false): PlayPreferences {
-  return { version: 5, appearance: 'Vanilla', quickAction: deviceAudioSupported ? 'device-audio' : 'file', masterVolume: 1, nextPadColorIndex: 15 };
+  // New installs start with the nonrecording, local-file path on every device.
+  // Keep the argument for callers that also pass it while loading an existing
+  // preference snapshot; an explicit saved Quick add choice is preserved there.
+  void deviceAudioSupported;
+  return { version: 5, appearance: 'Vanilla', quickAction: 'file', masterVolume: 1, nextPadColorIndex: 15 };
 }
 
 export function parsePlayPreferences(value: unknown): PlayPreferences {

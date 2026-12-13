@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, Animated, AppState, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, PanResponder, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, AppState, FlatList, Keyboard, KeyboardAvoidingView, Modal, PanResponder, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { stop, stopPad, protectPad, getPlaybackSnapshot, subscribePlayback, type PlaybackSnapshot } from '../media/playbackEngine';
 import { clearPad, createBoard as persistBoard, deleteBoard as persistBoardDelete, loadBoards, movePad, renameBoard as persistBoardRename, renamePad, reorderBoard as persistBoardReorder, reorderPad, selectBoard, setBoardPreferences, type Board, type BoardCollection, type BoardPad } from '../data/boards';
+import { boardDeletionErrorMessage } from '../data/boardModel';
 import type { LocalClip } from '../data/library';
 import { loadPlayPreferences, savePlayPreferences, type QuickAction } from '../data/preferences';
 import { isDeviceAudioCaptureSupported } from '../media/deviceAudioCapture';
@@ -16,9 +17,11 @@ import { boardNeedsScrollRail, boardScrollRailGeometry, boardScrollRailOffset, b
 import { boardRevealPlan } from './boardReveal';
 import type { Theme } from './theme';
 import { QuotaExceededError } from '../monetization/limits';
-import { contrastForeground, iconChoices } from './theme';
+import { FREE_LIMITS } from '../monetization/limits';
+import { isPro } from '../monetization/entitlements';
+import { contrastForeground } from './theme';
 import { PROTECTED_HOLD_MS, holdProgress, movedBeyondHoldThreshold, runBoardHold } from './boardHold';
-import { PadGradient } from './PadGradient';
+import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
 import { LibraryScreen } from './LibraryScreen';
 
 const TRAILING_PAD_ID = '__virtual_trailing_empty__';
@@ -37,6 +40,7 @@ type Props = {
   onPlaybackOptions?: (soundId: string) => void;
   onQuotaExceeded?: (error: QuotaExceededError) => void;
   newBoardRequest?: number;
+  manageBoardRequest?: { id: number; boardId: string } | null;
   revealRequest?: { id: number; boardId: string; padId: string } | null;
   onRevealHandled?: (id: number) => void;
 };
@@ -52,7 +56,7 @@ function blendTowardWhite(hex: string, amount: number): string {
   return `#${channels.map((channel) => Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, '0')).join('')}`;
 }
 
-export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCreate, onAddClip, onOpenLibrary, onAssignClip, onPlaybackOptions, onQuotaExceeded, newBoardRequest, revealRequest, onRevealHandled }: Props) {
+export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCreate, onAddClip, onOpenLibrary, onAssignClip, onPlaybackOptions, onQuotaExceeded, newBoardRequest, manageBoardRequest, revealRequest, onRevealHandled }: Props) {
   const [editing, setEditing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [charge, setCharge] = useState<{ padId: string; progress: number } | null>(null);
@@ -73,6 +77,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const [popup, setPopup] = useState<PopupState | null>(null);
   const [boardSelectorOpen, setBoardSelectorOpen] = useState(false);
   const [boardSelectorSearch, setBoardSelectorSearch] = useState('');
+  const [boardSelectorRect, setBoardSelectorRect] = useState<PopupRect | null>(null);
   const [search, setSearch] = useState('');
   const [pickerTarget, setPickerTarget] = useState<{ boardId: string; padId?: string } | null>(null);
   const [pickerError, setPickerError] = useState('');
@@ -82,6 +87,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const [failedArtworkUris, setFailedArtworkUris] = useState<Set<string>>(() => new Set());
   const scrollRef = useRef<FlatList<BoardGridItem>>(null);
   const viewportRef = useRef<View>(null);
+  const boardButtonAnchor = useRef<View>(null);
   const quickAnchor = useRef<View>(null);
   const padAnchors = useRef(new Map<string, View>());
   const viewport = useRef({ x: 0, y: 0, width: 0, height: 0 });
@@ -93,6 +99,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const moved = useRef(false);
   const lastNewBoardRequest = useRef(newBoardRequest ?? 0);
+  const lastManageBoardRequest = useRef(manageBoardRequest?.id ?? 0);
   const lastRevealRequest = useRef(0);
   const pendingReveal = useRef<{ id: number; boardId: string; padId: string; index: number; attempts: number; requested: boolean } | null>(null);
   const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -124,7 +131,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     }
     return animation;
   };
-  const layout = calculateBoardGrid(availableWidth, fontScale, 8, PixelRatio.get(), collection.boards.find((board) => board.id === collection.activeBoardId)?.grid === '3x4' ? 3 : 4);
+  const boardGap = windowWidth <= 365 ? 6 : 8;
+  const layout = calculateBoardGrid(availableWidth, fontScale, boardGap, PixelRatio.get(), collection.boards.find((board) => board.id === collection.activeBoardId)?.grid === '3x4' ? 3 : 4);
   const tileHeight = calculateBoardTileHeight(layout.tileWidth, fontScale);
   const basePopupWidth = popup?.kind === 'quick' ? 204 : 176;
   const popupScale = fontScale > 1.2 && (popup?.kind === 'quick' || popup?.kind === 'pad') ? Math.min(fontScale, 1.5) : 1;
@@ -136,10 +144,30 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const popupBelow = popup ? popup.rect.y + popup.rect.height + 6 : 0;
   const popupTop = popup ? (popupBelow + popupEstimatedHeight <= windowHeight - insets.bottom - 10 ? popupBelow : Math.max(insets.top + 10, popup.rect.y - popupEstimatedHeight - 6)) : 0;
   const active = collection.boards.find((board) => board.id === collection.activeBoardId) ?? collection.boards[0] ?? { id: '', name: '', pads: [], pageIndex: 0 };
+  const boardDeleteReason = boardDeletionErrorMessage(collection, active.id);
+  useEffect(() => {
+    if (!manageBoardRequest || manageBoardRequest.id === lastManageBoardRequest.current) return;
+    lastManageBoardRequest.current = manageBoardRequest.id;
+    if (manageBoardRequest.boardId !== active.id) return;
+    Keyboard.dismiss(); setSearch(''); setPopup(null); setEditing(true); setSettingsOpen(true);
+  }, [manageBoardRequest, active.id]);
   const matchingBoards = useMemo(() => {
     const query = boardSelectorSearch.trim().toLocaleLowerCase();
     return collection.boards.filter((board) => board.name.trim().toLocaleLowerCase().includes(query));
   }, [collection.boards, boardSelectorSearch]);
+  const compactBoardSelector = collection.boards.length <= 4 && windowWidth >= 360 && windowHeight >= 600 && fontScale <= 1.2;
+  const compactBoardMenuWidth = Math.min(238, Math.max(0, windowWidth - insets.left - insets.right - 24));
+  const compactBoardMenuMaxHeight = Math.max(180, Math.min(420, windowHeight - insets.top - insets.bottom - 24));
+  const compactBoardRowsHeight = collection.boards.length ? collection.boards.length * 44 : 84;
+  const compactBoardMenuHeight = Math.min(compactBoardRowsHeight + 1 + 44 + (playback.active ? 44 : 0) + 14, compactBoardMenuMaxHeight);
+  const compactBoardMenuLeft = boardSelectorRect ? Math.min(Math.max(insets.left + 12, boardSelectorRect.x), windowWidth - insets.right - compactBoardMenuWidth - 12) : insets.left + 12;
+  const compactBoardMenuBelow = boardSelectorRect ? boardSelectorRect.y + boardSelectorRect.height + 6 : 0;
+  const compactBoardMenuTop = boardSelectorRect
+    ? compactBoardMenuBelow + compactBoardMenuHeight <= windowHeight - insets.bottom - 10
+      ? compactBoardMenuBelow
+      : Math.max(insets.top + 10, boardSelectorRect.y - compactBoardMenuHeight - 6)
+    : insets.top + 10;
+  const compactBoardListMaxHeight = Math.max(collection.boards.length ? 44 : 84, compactBoardMenuHeight - 1 - 44 - (playback.active ? 44 : 0) - 14);
   const viewScope = `${active.id}:${active.grid}:${active.navigation}:${search}`;
   const viewScopeRef = useRef(viewScope);
   viewScopeRef.current = viewScope;
@@ -256,18 +284,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   }), [cancelPadHold, scrollRailTrackHeight, pageSounds.length, filteredPads.length, viewScope, active.navigation]);
 
   const animatePadRelease = (padId: string) => {
-    const animation = padAnimation(padId);
-    if (reduceMotionRef.current) {
-      animation.scale.setValue(1);
-      animation.opacity.setValue(1);
-      animation.highlight.setValue(0);
-      return;
-    }
-    Animated.parallel([
-      Animated.timing(animation.scale, { toValue: 1, duration: 125, useNativeDriver: true }),
-      Animated.timing(animation.opacity, { toValue: 1, duration: 125, useNativeDriver: true }),
-      Animated.timing(animation.highlight, { toValue: 0, duration: 160, useNativeDriver: true }),
-    ]).start();
+    releaseSoundPadAnimation(padAnimation(padId), reduceMotionRef.current);
   };
 
   const beginPadHold = (pad: BoardPad, clip: LocalClip) => (event: { nativeEvent: { pageX: number; pageY: number } }) => {
@@ -283,20 +300,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     touchPressLatch.current.set(activeHold.runtimePadId, null);
     activeHold.playPromise = Promise.resolve(onPlay(clip, activeHold.runtimePadId, active.id));
     void activeHold.playPromise.catch((error) => Alert.alert('Could not play sound', error instanceof Error ? error.message : 'Playback could not start.'));
-    const animation = padAnimation(pad.id);
-    animation.scale.stopAnimation();
-    animation.opacity.stopAnimation();
-    animation.highlight.stopAnimation();
-    if (reduceMotion) {
-      animation.scale.setValue(1);
-      animation.opacity.setValue(0.92);
-    } else {
-      Animated.parallel([
-        Animated.spring(animation.scale, { toValue: 0.92, speed: 30, bounciness: 0, useNativeDriver: true }),
-        Animated.timing(animation.opacity, { toValue: 0.78, duration: 85, useNativeDriver: true }),
-        Animated.timing(animation.highlight, { toValue: 0.55, duration: 85, useNativeDriver: true }),
-      ]).start();
-    }
+    pressSoundPadAnimation(padAnimation(pad.id), reduceMotion);
     activeHold.progressTimer = setInterval(() => {
       if (hold.current !== activeHold) return;
       setCharge({ padId: pad.id, progress: holdProgress(Date.now() - activeHold.startedAt) });
@@ -351,7 +355,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
 
   const playPadNow = (pad: BoardPad) => {
     const clip = pad.clipId ? clipById.get(pad.clipId) : undefined;
-    if (!clip || clip.missing) { onCreate(active.id, pad.id); return; }
+    if (pad.clipId === null) { onCreate(active.id, pad.id); return; }
+    if (!clip || clip.missing) { alertUnavailableSavedPad(); return; }
     const runtimePadId = `${active.id}:${pad.id}`;
     if (touchPressLatch.current.has(runtimePadId)) {
       const timer = touchPressLatch.current.get(runtimePadId);
@@ -510,7 +515,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const measureListViewport = (event: LayoutChangeEvent) => {
     scroll.current.viewportHeight = event.nativeEvent.layout.height;
     setScrollMetrics({ ...scroll.current });
-    if (scroll.current.contentHeight > scroll.current.viewportHeight + 1) setRailVisibleScope(railScope);
+    if (scroll.current.viewportHeight > 0 && scroll.current.contentHeight > scroll.current.viewportHeight + 1) setRailVisibleScope(railScope);
   };
 
   useEffect(() => {
@@ -590,12 +595,21 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     setPopup(null);
     setBoardSelectorSearch('');
     Keyboard.dismiss();
-    setBoardSelectorOpen(true);
+    if (compactBoardSelector && boardButtonAnchor.current) {
+      boardButtonAnchor.current.measureInWindow((x, y, width, height) => {
+        setBoardSelectorRect({ x, y, width, height });
+        setBoardSelectorOpen(true);
+      });
+    } else {
+      setBoardSelectorRect(null);
+      setBoardSelectorOpen(true);
+    }
   }
 
   function closeBoardSelector() {
     Keyboard.dismiss();
     setBoardSelectorOpen(false);
+    setBoardSelectorRect(null);
   }
 
   function chooseQuickAction(action: QuickAction) {
@@ -662,6 +676,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   }
 
   function confirmDeleteBoard() {
+    if (boardDeleteReason) return;
     Alert.alert('Delete board?', `“${active.name}” and its pad assignments will be deleted. Sounds remain in Library.`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete board', style: 'destructive', onPress: () => {
@@ -713,8 +728,17 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
 
   function openPad(pad: BoardPad) {
     const clip = pad.clipId ? clipById.get(pad.clipId) : undefined;
-    if (clip && !clip.missing) void Promise.resolve(onPlay(clip, `${active.id}:${pad.id}`, active.id)).catch((error) => Alert.alert('Could not play sound', error instanceof Error ? error.message : 'Playback could not start.'));
-    else onCreate(active.id, pad.id);
+    if (pad.clipId !== null) {
+      if (!clip || clip.missing) { alertUnavailableSavedPad(); return; }
+      void Promise.resolve(onPlay(clip, `${active.id}:${pad.id}`, active.id)).catch((error) => Alert.alert('Could not play sound', error instanceof Error ? error.message : 'Playback could not start.'));
+    } else onCreate(active.id, pad.id);
+  }
+
+  function alertUnavailableSavedPad() {
+    Alert.alert('Saved sound is unavailable', 'This pad is still saved, but its Library record or audio file could not be opened. Check the sound in Library or restore a backup.', [
+      { text: 'Close', style: 'cancel' },
+      { text: 'Open Library', onPress: () => onOpenLibrary() },
+    ]);
   }
 
   function openSoundPicker(pad?: BoardPad) {
@@ -759,8 +783,15 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     {revealMessage ? <View accessibilityLiveRegion="polite" style={[styles.revealNotice, { backgroundColor: theme.surfaceAlt, borderColor: theme.accent }]}>
       <Icon name="check" size={17} color={theme.accent} /><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>{revealMessage}</Text>
     </View> : null}
+    <View style={styles.boardTitleRow}>
+      <Text accessibilityRole="header" style={[styles.boardTitle, { color: theme.text }]}>Soundboard</Text>
+      <Text accessibilityLabel={isPro() ? 'Unlimited pads with Pro' : `${active.pads.filter((pad) => pad.clipId !== null).length} of ${FREE_LIMITS.padsPerBoard} pads`}
+        style={[styles.boardCapacity, { color: theme.accent, backgroundColor: theme.surface, borderColor: theme.border }]}>
+        {isPro() ? '✦ Pro' : `${active.pads.filter((pad) => pad.clipId !== null).length} / ${FREE_LIMITS.padsPerBoard} pads`}
+      </Text>
+    </View>
     <View style={styles.boardControls}>
-      <Pressable onPress={openBoardSelector} accessibilityRole="button" accessibilityLabel={`Choose board, current board ${active.name}`} style={[styles.boardButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
+      <Pressable ref={boardButtonAnchor} onPress={openBoardSelector} accessibilityRole="button" accessibilityLabel={`Choose board, current board ${active.name}`} style={[styles.boardButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
         <Icon name="controller" size={25} color={theme.accent} cutColor={theme.background} />
         <Text numberOfLines={1} style={[styles.boardName, { color: theme.text }]}>{active.name}</Text><Icon name="chevron" size={18} color={theme.accent} />
       </Pressable>
@@ -777,7 +808,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     <View ref={viewportRef} collapsable={false} onLayout={measureViewport} {...pan.panHandlers} style={{ flex: 1 }}>
     <FlatList ref={scrollRef} onLayout={measureListViewport} style={{ flex: 1 }} data={gridItems} numColumns={columns} key={`${active.id}:${columns}:${active.navigation}`} keyExtractor={(item) => item.key}
       windowSize={5} initialNumToRender={pageCapacity} maxToRenderPerBatch={pageCapacity} updateCellsBatchingPeriod={50}
-      columnWrapperStyle={styles.gridRow} ItemSeparatorComponent={() => <View style={{ height: layout.gap }} />} scrollEnabled={!drag} onScrollBeginDrag={() => { pendingReveal.current = null; userScrolled.current = true; cancelPadHold(); }} onScroll={(event) => {
+      columnWrapperStyle={[styles.gridRow, { gap: boardGap }]} ItemSeparatorComponent={() => <View style={{ height: layout.gap }} />} scrollEnabled={!drag} onScrollBeginDrag={() => { pendingReveal.current = null; userScrolled.current = true; cancelPadHold(); }} onScroll={(event) => {
         const metrics = event.nativeEvent;
         scroll.current.offset = metrics.contentOffset.y;
         scroll.current.contentHeight = metrics.contentSize.height;
@@ -785,7 +816,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
         setScrollMetrics({ ...scroll.current });
         const pending = pendingReveal.current;
         if (pending?.boardId === active.id && pending.requested && metrics.contentOffset.y >= Math.max(0, (tileHeight + layout.gap) * pending.index - metrics.layoutMeasurement.height * 0.75)) pendingReveal.current = null;
-        if (metrics.contentSize.height > metrics.layoutMeasurement.height + 1) setRailVisibleScope(railScope);
+        if (metrics.layoutMeasurement.height > 0 && metrics.contentSize.height > metrics.layoutMeasurement.height + 1) setRailVisibleScope(railScope);
         const distanceFromEnd = boardDistanceFromEnd(metrics.contentSize.height, metrics.layoutMeasurement.height, metrics.contentOffset.y);
         maybeLoadMoreSounds(distanceFromEnd, Math.max(120, metrics.layoutMeasurement.height * 0.6));
       }} onTouchStart={(event) => { touchStartY.current = event.nativeEvent.pageY; }} onTouchMove={(event) => {
@@ -800,7 +831,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
       onContentSizeChange={(_width, height) => {
         scroll.current.contentHeight = height;
         setScrollMetrics({ ...scroll.current });
-        if (height > scroll.current.viewportHeight + 1) setRailVisibleScope(railScope);
+        if (scroll.current.viewportHeight > 0 && height > scroll.current.viewportHeight + 1) setRailVisibleScope(railScope);
       }}
       onScrollToIndexFailed={(info) => {
         const pending = pendingReveal.current;
@@ -839,7 +870,6 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
         const gradientStops: [string, string] = clip?.colorEnd && !pad.color
           ? [clip.color || color, clip.colorEnd]
           : [blendTowardWhite(color, 0.2), color];
-        const icon = iconChoices.find((item) => item.id === clip?.icon)?.glyph ?? (clip ? '♫' : '＋');
         const artworkUri = clip?.artworkUri && !failedArtworkUris.has(clip.artworkUri) ? clip.artworkUri : undefined;
         const foreground = contrastForeground(color);
         const usableClip = Boolean(clip && !clip.missing);
@@ -883,16 +913,13 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
               borderWidth: pad.clipId !== null ? 0 : 1.5,
               opacity: pressed && (editing || !usableClip) ? 0.8 : 1,
               ...(soundProtected ? { opacity: 0.58 } : {}),
-            }, pad.clipId === null && styles.emptyTile, isSource && { opacity: 0.62 }]}>
-            {clip && usableClip ? <PadGradient colors={gradientStops} style={StyleSheet.absoluteFill} /> : null}
-            {soundProtected ? <View pointerEvents="none" style={styles.protectedDisabledOverlay} /> : null}
-            <Animated.View pointerEvents="none" style={[styles.pressFlash, { opacity: animation.highlight }]} />
+            }, pad.clipId !== null && styles.occupiedTile, pad.clipId === null && styles.emptyTile, isSource && { opacity: 0.62 }]}>
+            <SoundPad clip={clip ?? null} label={padLabel} theme={theme} color={color} foreground={foreground} gradientStops={gradientStops}
+              artworkUri={artworkUri} showGradient={usableClip} underlay={soundProtected ? <View pointerEvents="none" style={styles.protectedDisabledOverlay} /> : null}
+              progress={voice?.progress} reserveTrailingSpace={editing}
+              onArtworkError={(uri) => setFailedArtworkUris((current) => new Set(current).add(uri))}
+              highlight={animation.highlight} />
             {revealedPadId === pad.id ? <View pointerEvents="none" style={[styles.tileHighlight, { borderColor: theme.focus }]} /> : null}
-            {artworkUri ? <Image source={{ uri: artworkUri }} onError={() => setFailedArtworkUris((current) => new Set(current).add(artworkUri))} resizeMode="contain" style={styles.padArtwork} />
-              : <View style={styles.padIconArea}><Text allowFontScaling={false} style={[styles.tileIcon, { color: foreground }, !clip && { color: theme.muted }]}>{icon}</Text></View>}
-            <View style={[styles.padFooter, editing && styles.padFooterEditing]}><Text numberOfLines={2} ellipsizeMode="tail" style={[styles.tileLabel, { color: foreground }, !clip && { color: theme.muted }]}>{padLabel}</Text>
-              {voice ? <View accessibilityLabel={`Playback progress ${Math.round(voice.progress * 100)} percent`} style={[styles.progressTrack, { backgroundColor: `${foreground}44` }]}><View style={[styles.progressFill, { width: `${Math.round(Math.max(0, Math.min(1, voice.progress)) * 100)}%`, backgroundColor: foreground }]} /></View> : null}
-            </View>
             {soundProtected ? <View pointerEvents="none" style={styles.protectedOutline}><View style={styles.protectedOutlineInner} /></View> : null}
             {chargeActive ? <View pointerEvents="none" style={styles.chargeRing}>
               <View style={styles.chargeTrack} />
@@ -966,15 +993,15 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Grid size</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.grid === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.grid === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>More sounds</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.navigation === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.navigation === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Scroll rail side</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.scrollbarSide === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.scrollbarSide === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <Pressable accessibilityRole="switch" accessibilityLabel="Allow overlapping sounds" accessibilityState={{ checked: active.allowOverlap }} onPress={() => onChange(setBoardPreferences(active.id, { allowOverlap: !active.allowOverlap }))} style={styles.overlapRow}>
@@ -983,10 +1010,10 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
           </Pressable>
           <View style={[styles.settingsFootnote, { backgroundColor: theme.surfaceAlt }]}><Text style={[styles.preferenceNote, { color: theme.muted }]}>Normal tap: play a sound · Hold one second: protect it from interruption until it finishes (or you stop it).</Text></View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
-          <Pressable accessibilityRole="button" accessibilityLabel={`Delete board ${active.name}`} accessibilityState={{ disabled: collection.boards.length <= 1 }} disabled={collection.boards.length <= 1} onPress={confirmDeleteBoard} style={[styles.deleteBoardButton, { borderColor: theme.danger, opacity: collection.boards.length <= 1 ? 0.55 : 1 }]}>
-            <Text style={{ color: theme.danger, fontSize: 13, fontWeight: '800' }}>{collection.boards.length <= 1 ? 'Keep at least one board' : 'Delete this board'}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Delete board ${active.name}`} accessibilityHint={boardDeleteReason ?? 'Deletes this board and its pad assignments.'} accessibilityState={{ disabled: Boolean(boardDeleteReason) }} disabled={Boolean(boardDeleteReason)} onPress={confirmDeleteBoard} style={[styles.deleteBoardButton, { borderColor: theme.danger, opacity: boardDeleteReason ? 0.55 : 1 }]}>
+            <Text style={{ color: theme.danger, fontSize: 13, fontWeight: '800' }}>Delete this board</Text>
           </Pressable>
-          {collection.boards.length <= 1 ? <Text style={[styles.preferenceNote, { color: theme.muted }]}>Create another board before deleting this one.</Text> : null}
+          {boardDeleteReason ? <Text style={[styles.preferenceNote, { color: theme.muted }]}>{boardDeleteReason}</Text> : null}
           <ActionButton label="Done" onPress={() => { cancelPadHold(); setSettingsOpen(false); setBoardNameEditing(false); }} theme={theme} variant="primary" />
         </Panel>
         </ScrollView>
@@ -995,7 +1022,29 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     </Modal>
 
     <Modal visible={boardSelectorOpen} transparent animationType="fade" statusBarTranslucent onRequestClose={closeBoardSelector}>
-      <View style={[styles.boardSelectorRoot, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
+      {compactBoardSelector && boardSelectorRect ? <View style={styles.compactBoardSelectorRoot}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={closeBoardSelector} accessibilityRole="button" accessibilityLabel="Close board selector" />
+        <View accessibilityViewIsModal style={[styles.compactBoardSelector, { left: compactBoardMenuLeft, top: compactBoardMenuTop, width: compactBoardMenuWidth, maxHeight: compactBoardMenuMaxHeight, backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <ScrollView style={{ maxHeight: compactBoardListMaxHeight }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {matchingBoards.map((board) => {
+              const selected = board.id === active.id;
+              return <Pressable key={board.id} onPress={() => { closeBoardSelector(); switchBoard(board); }} accessibilityRole="button" accessibilityLabel={board.name} accessibilityState={{ selected }} style={({ pressed }) => [styles.compactBoardSelectorRow, { backgroundColor: selected ? theme.surfaceAlt : pressed ? theme.surfaceAlt : 'transparent' }]}>
+                <Icon name="controller" size={17} color={selected ? theme.accent : theme.muted} cutColor={theme.surface} />
+                <Text numberOfLines={1} style={[styles.compactBoardSelectorLabel, { color: selected ? theme.accent : theme.text, fontWeight: selected ? '800' : '600' }]}>{board.name}</Text>
+                {selected ? <Icon name="check" size={16} color={theme.accent} /> : null}
+              </Pressable>;
+            })}
+            {matchingBoards.length === 0 ? <View style={styles.boardSelectorEmpty}><Text style={[styles.boardSelectorEmptyText, { color: theme.muted }]}>No boards yet.</Text></View> : null}
+          </ScrollView>
+          <View style={[styles.boardSelectorDivider, { backgroundColor: theme.border }]} />
+          <Pressable onPress={() => { closeBoardSelector(); setBoardName(''); setNewBoard(true); }} accessibilityRole="button" accessibilityLabel="Create new board" style={({ pressed }) => [styles.compactBoardSelectorAction, { backgroundColor: pressed ? theme.surfaceAlt : 'transparent' }]}>
+            <Icon name="plus" size={17} color={theme.accent} /><Text style={[styles.compactBoardSelectorActionText, { color: theme.accent }]}>Create new board</Text>
+          </Pressable>
+          {playback.active ? <Pressable onPress={() => { stop(); closeBoardSelector(); }} accessibilityRole="button" accessibilityLabel="Stop playback" style={({ pressed }) => [styles.compactBoardSelectorAction, { backgroundColor: pressed ? theme.surfaceAlt : 'transparent' }]}>
+            <Icon name="stop" size={17} color={theme.danger} /><Text style={[styles.compactBoardSelectorActionText, { color: theme.danger }]}>Stop playback</Text>
+          </Pressable> : null}
+        </View>
+      </View> : <View style={[styles.boardSelectorRoot, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={closeBoardSelector} accessibilityRole="button" accessibilityLabel="Close board selector" />
         <KeyboardAvoidingView pointerEvents="box-none" behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.boardSelectorKeyboard}>
           <View accessibilityViewIsModal style={[styles.boardSelector, { height: Math.min(560, Math.max(0, windowHeight - insets.top - insets.bottom - 32)), maxHeight: '100%', width: Math.min(520, Math.max(0, windowWidth - insets.left - insets.right - 32)), backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -1030,7 +1079,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
             </Pressable> : null}
           </View>
         </KeyboardAvoidingView>
-      </View>
+      </View>}
     </Modal>
 
     <Modal visible={Boolean(popup)} transparent animationType="none" statusBarTranslucent onRequestClose={() => { setPopup(null); setSelectedPad(null); }}>
@@ -1039,9 +1088,9 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
         {popup ? <View style={[styles.popup, { left: popupLeft, top: popupTop, width: popupWidth, maxHeight: popupMaxHeight, backgroundColor: theme.surface, borderColor: theme.border }]}>
           <ScrollView style={{ maxHeight: popupMaxHeight - 8 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {popup.kind === 'quick' ? <>
-              {popupRow('Record device audio', 'music', () => chooseQuickAction('device-audio'), false, quickAction === 'device-audio')}
-              {popupRow('Record microphone', 'mic', () => chooseQuickAction('record'), false, quickAction === 'record')}
               {popupRow('Import audio or video', 'file', () => chooseQuickAction('file'), false, quickAction === 'file')}
+              {popupRow('Record microphone', 'mic', () => chooseQuickAction('record'), false, quickAction === 'record')}
+              {popupRow('Record device audio', 'music', () => chooseQuickAction('device-audio'), false, quickAction === 'device-audio')}
               {popupRow('Open library', 'library', () => chooseQuickAction('library'), false, quickAction === 'library')}
             </> : null}
             {popup.kind === 'pad' ? <>
@@ -1107,7 +1156,8 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, gap: 12 }, revealNotice: { minHeight: 40, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10 }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
+  root: { flex: 1, gap: 12 }, revealNotice: { minHeight: 40, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }, boardTitleRow: { minHeight: 23, marginTop: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, boardTitle: { fontSize: 19, lineHeight: 23, fontWeight: '700' }, boardCapacity: { overflow: 'hidden', borderWidth: 1, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5, fontSize: 11, lineHeight: 14, fontWeight: '800' }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 2 }, padQuota: { alignSelf: 'flex-start', marginTop: -7, marginBottom: -4, fontSize: 12, fontWeight: '900' }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
+  compactBoardSelectorRoot: { flex: 1, backgroundColor: 'transparent' }, compactBoardSelector: { position: 'absolute', borderWidth: 1, borderRadius: 14, padding: 6, overflow: 'hidden', elevation: 12, shadowColor: '#000000', shadowOpacity: 0.2, shadowRadius: 12, shadowOffset: { width: 0, height: 5 } }, compactBoardSelectorRow: { minHeight: 44, height: 44, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9 }, compactBoardSelectorLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 15 }, compactBoardSelectorAction: { minHeight: 44, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9 }, compactBoardSelectorActionText: { fontSize: 12, fontWeight: '700' },
   boardSelectorRoot: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16, backgroundColor: 'rgba(0,0,0,0.58)' }, boardSelectorKeyboard: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' },
   boardSelector: { flexShrink: 1, alignSelf: 'center', borderWidth: 1, borderRadius: 20, padding: 16, gap: 12, elevation: 16, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 7 } },
   boardSelectorHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }, boardSelectorTitle: { flex: 1, fontSize: 20, lineHeight: 26, fontWeight: '800' }, boardSelectorClose: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
@@ -1117,15 +1167,14 @@ const styles = StyleSheet.create({
   boardButton: { flex: 1, minWidth: 0, height: 49, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1, flexDirection: 'row', gap: 9, alignItems: 'center' },
   boardName: { flex: 1, fontSize: 14, fontWeight: '700' }, editButton: { width: 138, minHeight: 49, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
   editButtonLabel: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontWeight: '700' },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }, searchInput: { flex: 1, minWidth: 0, padding: 0, fontSize: 16 }, grid: { alignContent: 'flex-start' }, gridRow: { gap: 8 },
+  search: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 2 }, searchInput: { flex: 1, minWidth: 0, padding: 0, fontSize: 16 }, grid: { alignContent: 'flex-start' }, gridRow: { gap: 8 },
   settingsReopen: { alignSelf: 'flex-start', minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8 }, preferenceRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 }, preferenceLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '800' }, preferenceGroup: { flexDirection: 'row', flexShrink: 0, gap: 4, borderRadius: 12, padding: 4 }, preferenceButton: { minWidth: 60, minHeight: 40, paddingHorizontal: 8, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, preferenceNote: { fontSize: 11, lineHeight: 15, paddingHorizontal: 1, paddingVertical: 1 }, overlapRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 9 }, overlapLabel: { fontWeight: '700' }, switchTrack: { width: 42, height: 24, borderRadius: 12, padding: 3, justifyContent: 'center' }, switchThumb: { width: 18, height: 18, borderRadius: 9 }, loadMore: { minHeight: 48, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 10 }, pageNav: { minHeight: 48, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10 }, pageButton: { minHeight: 48, minWidth: 86, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  tileWrap: { position: 'relative' }, tile: { flex: 1, position: 'relative', borderRadius: 14, borderWidth: 0, padding: 4, alignItems: 'center', overflow: 'hidden' }, quickTile: { justifyContent: 'center', gap: 2, borderWidth: 1.5, borderStyle: 'dashed' }, emptyTile: { borderStyle: 'dashed' },
-  padArtwork: { flex: 1, width: '100%', marginTop: 2 }, padIconArea: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }, padFooter: { width: '100%', minHeight: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 }, padFooterEditing: { paddingRight: 26 },
-  tileIcon: { fontSize: 28, color: '#ffffff', fontWeight: '800' }, tileLabel: { color: '#ffffff', fontSize: 11.5, fontWeight: '800', lineHeight: 14, textAlign: 'center' }, padIdentity: { fontSize: 10.5, lineHeight: 13, textAlign: 'center' }, progressTrack: { width: '92%', height: 3, borderRadius: 2, overflow: 'hidden', marginTop: 3 }, progressFill: { height: '100%', borderRadius: 2 },
+  tileWrap: { position: 'relative' }, tile: { flex: 1, position: 'relative', borderRadius: 14, borderWidth: 0, padding: 4, alignItems: 'center', overflow: 'hidden' }, occupiedTile: { padding: 0 }, quickTile: { justifyContent: 'center', gap: 2, borderWidth: 1.5, borderStyle: 'dashed' }, emptyTile: { borderStyle: 'dashed' },
+  tileLabel: { color: '#ffffff', fontSize: 11.5, fontWeight: '800', lineHeight: 14, textAlign: 'center' }, padIdentity: { fontSize: 10.5, lineHeight: 13, textAlign: 'center' },
   menuButton: { position: 'absolute', top: 0, right: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' }, moreGlyphPosition: { position: 'absolute', top: 3, right: 5 },
   quickMenuButton: { position: 'absolute', right: 0, bottom: 0, width: 48, height: 48, alignItems: 'flex-end', justifyContent: 'flex-end' }, quickMenuGlyph: { width: 26, height: 26, marginRight: 4, marginBottom: 4, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   dragGrip: { position: 'absolute', right: 0, bottom: 0, width: 48, height: 48 }, dragGripGlyph: { position: 'absolute', right: 2, bottom: 2, width: 20, height: 20, textAlign: 'center', textAlignVertical: 'center', fontWeight: '900', fontSize: 18, lineHeight: 20 },
-  tileHighlight: { ...StyleSheet.absoluteFill, borderWidth: 3, borderRadius: 14 }, pressFlash: { ...StyleSheet.absoluteFill, borderRadius: 14, backgroundColor: '#ffffff' },
+  tileHighlight: { ...StyleSheet.absoluteFill, borderWidth: 3, borderRadius: 14 },
   chargeRing: { ...StyleSheet.absoluteFill, borderRadius: 14 }, chargeTrack: { ...StyleSheet.absoluteFill, borderRadius: 14, borderWidth: 4, borderColor: 'rgba(37,24,57,0.82)', shadowColor: '#ffffff', shadowOpacity: 0.75, shadowRadius: 7, elevation: 6 }, chargeTop: { position: 'absolute', top: 0, left: 0, height: 6, borderTopLeftRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeRight: { position: 'absolute', top: 0, right: 0, width: 6, borderTopRightRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeBottom: { position: 'absolute', bottom: 0, right: 0, height: 6, borderBottomRightRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeLeft: { position: 'absolute', bottom: 0, left: 0, width: 6, borderBottomLeftRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, protectedOutline: { ...StyleSheet.absoluteFill, borderRadius: 14, borderWidth: 5, borderColor: '#26183A', shadowColor: '#ffffff', shadowOpacity: 0.9, shadowRadius: 6, elevation: 5 }, protectedOutlineInner: { ...StyleSheet.absoluteFill, top: 2, left: 2, right: 2, bottom: 2, borderRadius: 11, borderWidth: 1.5, borderColor: '#ffffff' },
   scrollRailTarget: { width: 48, minWidth: 48, alignSelf: 'stretch', alignItems: 'center' }, scrollRailVisual: { width: 24, flex: 1, borderWidth: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 }, scrollRailArrow: { fontSize: 14, fontWeight: '900', lineHeight: 18 }, scrollRailTrack: { flex: 1, width: 6, marginVertical: 4, borderRadius: 4, position: 'relative', alignItems: 'center' }, scrollRailThumb: { position: 'absolute', left: -4, width: 14, minHeight: 42, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, scrollRailGrip: { color: '#ffffff', fontSize: 11, fontWeight: '900' },
   protectedDisabledOverlay: { ...StyleSheet.absoluteFill, borderRadius: 14, backgroundColor: 'rgba(62,66,76,0.24)' }, stopProtected: { position: 'absolute', top: 0, right: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }, stopProtectedBadge: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: '#251b39' },

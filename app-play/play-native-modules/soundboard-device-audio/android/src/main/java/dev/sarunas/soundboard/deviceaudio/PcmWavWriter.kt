@@ -10,6 +10,7 @@ internal class PcmWavWriter(
   val sampleRate: Int,
   val channels: Int = 1,
   private val maxDataBytes: Long = 32L * 1024 * 1024,
+  private val maxFrames: Long = Long.MAX_VALUE,
 ) : Closeable {
   private val output: RandomAccessFile
   var frames: Long = 0
@@ -23,7 +24,7 @@ internal class PcmWavWriter(
   val quiet: Boolean get() = peak < 0.003 && rms < 0.001
 
   init {
-    require(sampleRate in 8_000..192_000 && channels in 1..2)
+    require(sampleRate in 8_000..192_000 && channels in 1..2 && maxFrames >= 0)
     val opened = RandomAccessFile(file, "rw")
     try {
       opened.setLength(0)
@@ -38,7 +39,13 @@ internal class PcmWavWriter(
   @Synchronized fun write(samples: ShortArray, count: Int): Int {
     check(!finalized)
     require(count in 0..samples.size && count % channels == 0)
-    val writable = minOf(count, ((maxDataBytes - frames * channels * 2) / 2).toInt()).let { it - it % channels }
+    val remainingFrames = maxFrames - frames
+    val maxFrameSamples = if (remainingFrames > Int.MAX_VALUE / channels) Int.MAX_VALUE else (remainingFrames * channels).toInt()
+    val writable = minOf(
+      count,
+      ((maxDataBytes - frames * channels * 2) / 2).toInt(),
+      maxFrameSamples,
+    ).let { it - it % channels }
     val buffer = ByteArray(writable * 2)
     for (index in 0 until writable) {
       val sample = samples[index].toInt()

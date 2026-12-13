@@ -1,5 +1,5 @@
 import { File } from 'expo-file-system';
-import { assertNetNewCapacity } from '../monetization/limits.ts';
+import { assertBoardCapacity, assertNetNewCapacity } from '../monetization/limits.ts';
 
 import { PLAY_LIBRARY_DIRECTORY, emptyOrRecoveredSnapshot, registerSnapshotParser, writeSnapshot } from './snapshot.ts';
 import {
@@ -52,12 +52,8 @@ export function saveBoards(collection: BoardCollection): BoardCollection {
   const current = readBoards();
   const next = parseBoardCollection(collection);
   assertNetNewCapacity('boards', current.boards.length, next.boards.length);
-  assertNetNewCapacity('padPlacements', occupiedPlacements(current), occupiedPlacements(next));
+  assertBoardCapacity(current.boards, next.boards);
   return writeSnapshot(next, parseBoardCollection, COLLECTION_FILE, BACKUP_FILE, nextBoardsFile());
-}
-
-function occupiedPlacements(collection: BoardCollection): number {
-  return collection.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0);
 }
 
 export function createBoard(name: string): Board {
@@ -82,9 +78,11 @@ export function reorderBoard(boardId: string, targetBoardId: string): BoardColle
   return saveBoards(reorderBoardModel(readBoards(), boardId, targetBoardId));
 }
 
-export function addClipToBoard(clipId: string, boardId?: string, padId?: string): BoardCollection {
+export function addClipToBoard(clipId: string, boardId?: string, padId?: string, activateBoard = false): BoardCollection {
   const current = readBoards();
-  return saveBoards(addClipToBoardModel(current, clipId, boardId ?? current.activeBoardId, padId));
+  const destinationBoardId = boardId ?? current.activeBoardId;
+  const assigned = addClipToBoardModel(current, clipId, destinationBoardId, padId);
+  return saveBoards(activateBoard ? selectBoardModel(assigned, destinationBoardId) : assigned);
 }
 
 export function clearPad(boardId: string, padId: string): BoardCollection {

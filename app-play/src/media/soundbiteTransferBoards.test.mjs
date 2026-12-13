@@ -83,3 +83,12 @@ test('merge deduplicates equal content and accepts more than 100 boards for Pro'
   assert.equal(expanded.boards.boards.length, 101);
   publishEntitlement({ tier: 'free', status: 'unverified', verifiedAt: null });
 });
+
+test('folder transfer rejects a new over-cap board with its stable destination ID', () => {
+  publishEntitlement({ tier: 'free', status: 'verified', verifiedAt: Date.now() });
+  const current = emptyBoardCollection();
+  const importedBoardId = uid(40);
+  const pads = Array.from({ length: 25 }, (_, index) => ({ id: uid(100 + index), clipId: uid(300 + index) }));
+  const imported = parseBoardCollection({ version: 1, activeBoardId: importedBoardId, boards: [board(importedBoardId, 'Too full', { pads })] });
+  assert.throws(() => mergeTransferBoards(current, imported), (error) => error.name === 'QuotaExceededError' && error.kind === 'padsPerBoard' && error.boardId === importedBoardId && error.current === 0 && error.next === 25 && error.limit === 24);
+});

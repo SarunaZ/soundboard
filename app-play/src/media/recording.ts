@@ -2,9 +2,9 @@ import { AudioModule, RecordingPresets, getRecordingPermissionsAsync, requestRec
 import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
-import { disposeLocalAudioSource, MAX_LOCAL_AUDIO_SOURCE_BYTES, MAX_LOCAL_AUDIO_SOURCE_MS, openLocalAudioFile, type LocalAudioSource } from './localAudio';
+import { disposeLocalAudioSource, MAX_LOCAL_AUDIO_SOURCE_BYTES, openLocalAudioFile, type LocalAudioSource } from './localAudio';
 
-const MAX_RECORDING_MS = MAX_LOCAL_AUDIO_SOURCE_MS;
+export const MAX_RECORDING_MS = 60_000;
 const MAX_RECORDING_BYTES = MAX_LOCAL_AUDIO_SOURCE_BYTES;
 const RECORDING_TITLE = 'Microphone recording';
 
@@ -238,7 +238,7 @@ export function createLocalAudioRecorder(): LocalAudioRecorderController {
         if (file.size > MAX_RECORDING_BYTES) throw new Error('Recordings must be 32 MB or smaller. Record a shorter sound.');
         if (elapsedMs < 100) throw new Error('The recording is too short. Record at least 100 ms of sound.');
         phase = 'importing';
-        const source = await openLocalAudioFile(file, operationController.signal, RECORDING_TITLE);
+        const source = await openLocalAudioFile(file, operationController.signal, RECORDING_TITLE, undefined, { maxDurationMs: MAX_RECORDING_MS });
         if (cancelRequested || operationController.signal.aborted) {
           await disposeLocalAudioSource(source);
           throw abortError();

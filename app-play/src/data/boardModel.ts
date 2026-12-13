@@ -28,6 +28,11 @@ export interface BoardCollection {
   boards: Board[];
 }
 
+/** Count persisted sound assignments, independent of empty display pads or grid layout. */
+export function countOccupiedPads(board: Pick<Board, 'pads'>): number {
+  return board.pads.reduce((count, pad) => count + (pad.clipId === null ? 0 : 1), 0);
+}
+
 export type BoardPreferencePatch = Partial<Pick<Board, 'grid' | 'navigation' | 'scrollbarSide' | 'allowOverlap' | 'pageIndex'>>;
 
 function initialPads(count = 16): BoardPad[] {
@@ -122,13 +127,20 @@ export function renameBoardModel(collection: BoardCollection, boardId: string, n
   });
 }
 
+/** Return the reason a board cannot be deleted, or null when it is eligible. */
+export function boardDeletionErrorMessage(collection: BoardCollection, boardId: string): string | null {
+  if (!collection.boards.some(({ id }) => id === boardId)) return 'The selected board no longer exists.';
+  if (boardId === EMPTY_BOARD_ID) return 'Keep the default board. You can rename it or remove its pad assignments.';
+  if (collection.boards.length === 1) return 'Keep at least one board.';
+  return null;
+}
+
 /** Delete board metadata and assignments only; library clips remain owned by the library. */
 export function deleteBoardModel(collection: BoardCollection, boardId: string): BoardCollection {
   const state = parseBoardCollection(collection);
+  const deletionError = boardDeletionErrorMessage(state, boardId);
+  if (deletionError) throw new Error(deletionError);
   const boardIndex = state.boards.findIndex(({ id }) => id === boardId);
-  if (boardIndex < 0) throw new Error('The selected board no longer exists.');
-  if (boardId === EMPTY_BOARD_ID) throw new Error('Keep the default board. You can rename it or remove its pad assignments.');
-  if (state.boards.length === 1) throw new Error('Keep at least one board.');
   const boards = state.boards.filter(({ id }) => id !== boardId);
   const activeBoardId = state.activeBoardId === boardId
     ? boards[Math.min(boardIndex, boards.length - 1)]!.id
@@ -172,6 +184,9 @@ export function addClipToBoardModel(collection: BoardCollection, clipId: string,
   const state = parseBoardCollection(collection);
   if (!isUuid(clipId)) throw new Error('Invalid local clip ID.');
   const board = getBoard(state, boardId);
+  // Appending the same sound again is a retry-safe no-op. Explicit pad assignment
+  // still supports replacement, and the same Library sound can live on other boards.
+  if (padId === undefined && board.pads.some((pad) => pad.clipId === clipId)) return state;
   let pads = board.pads;
   if (padId !== undefined) {
     if (!isUuid(padId) || !pads.some((pad) => pad.id === padId)) throw new Error('The selected pad no longer exists.');

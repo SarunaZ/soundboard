@@ -4,8 +4,8 @@
 
 The [November 2 report](../docs/production/pro-v1-2026-11-02/ASTRA_IMPLEMENTATION_REPORT_FILLED.md)
 and its companion CSVs are the current implementation and launch checklist.
-Free allows 50 occupied pad placements across all boards, three boards including
-Main Stage, and 100 unique saved sounds. Pro has no product capacity ceilings
+Free allows 24 occupied pad placements per board, three boards including Main
+Stage, and 100 unique saved sounds. Pro has no product capacity ceilings
 and enables stored per-sound gain/boost and repeat controls. Creation sources,
 trimming, themes, artwork, master volume and manual ZIP backups remain Free.
 Existing over-limit content and premium preferences must be preserved.
@@ -75,12 +75,14 @@ Repeated imports skip existing clip IDs. Older folders contain clips only and
 must be exported again to include board placements. Bundled and remote defaults
 and artwork are excluded. See the [transfer guide](../docs/soundbite-transfer.md).
 
-The `feat-sound-recording` spike adds **Record device audio** on Android 10+
+Historical device-audio spike notes (`feat-sound-recording`):
+the spike added **Record device audio** on Android 10+
 through a Play-only native playback-capture module. It requests Android audio,
 notification and projection consent, continues while switching apps, and stops
 from its ongoing notification or the creation screen. Sessions are bounded to
-two minutes, use permitted playback only, and feed the existing Trim → Details
-→ Save flow. Microphone recording retains its foreground-only behavior.
+two minutes in that historical spike, use permitted playback only, and feed the
+existing Trim → Details → Save flow. Microphone recording retains its
+foreground-only behavior.
 Silence is rejected; very quiet captures require explicit review. This optional
 source requires notifications to be enabled so Stop remains visible. The
 October 20 design makes it the primary creation action while keeping microphone
@@ -95,8 +97,8 @@ has a measured responsive pad grid, board selector, Edit board controls and a
 Quick add tile fixed at the start of the scrolling grid. It is separate from
 saved pads, remains visible during search, and never consumes a pad slot. Quick
 add remembers device recording, microphone recording, local import or Library;
-new eligible users default to device recording. Existing choices survive the
-update. The new sound
+new installations default to local file import. Existing Quick add choices
+survive the update. The new sound
 uses the board's next empty pad or appends after the existing pads. Its action
 chevron appears only while Edit board is active; tapping the tile uses the saved
 action. Assigned pads play immediately; sound-pad overflow actions are available
@@ -105,20 +107,23 @@ trigger controls. The Library includes search, sorting, preview and clip actions
 The six saved palettes are Peach, Mint, Snow, Ice, Vanilla and Coffee, with the
 theme picker in the Board header options.
 
-The Editor opens to the **Record device audio** hero with smaller **Record your
-voice** and **Import audio or video** cards. Library's main recording action
-starts device capture; **More ways to add a sound** opens the device-first source
-chooser. Import opens the device picker; microphone recording requests
-permission and starts foreground capture. All three methods continue through
-Source → Trim → Details. Trim shows player-synchronized waveform progress,
-elapsed/total time and Play/Pause with resume and replay. Creation supports
-trimming up to 60 seconds, choosing a clip name and built-in
-icon/color, then saving to the Play Library and optionally assigning to the
-board/pad captured when creation began. Imported and recorded source audio is
-limited to five minutes and 32 MiB. Recording requests microphone permission
-only after the user chooses microphone recording and uses the foreground UI; leaving
-the foreground interrupts and cancels capture. The Details stage has a live pad
-preview and fixed Save action. Details offers Default and Gallery, with Gallery
+The Editor and Add Sound source chooser feature **Import a sound** first, with
+**Use microphone** and **Record device audio** below it. Import opens the Android
+file picker. Both recorders share a local, versioned **Record responsibly**
+acknowledgment before asking for Android permissions or starting capture.
+The acknowledgment is separate from sound and board backups. The recording
+summary is available offline. The QA draft must be replaced with the approved
+Terms version, and the Terms published, before this flow ships. All three
+methods continue through
+Source → Trim → Test your sound → Details. Trim shows the waveform and supports
+selections up to 60 seconds. Test your sound uses the same pad as the Board.
+Tapping the pad restarts the prepared WAV, and saving copies that WAV into the
+Library. In Details, name the clip and optionally choose artwork. The clip can
+also be assigned to the board or pad captured when creation began. Microphone
+and device-audio recordings stop at 60 seconds. File imports retain the five-minute
+and 32 MiB source limits. Microphone capture runs in the foreground and is
+cancelled if the app leaves the foreground. The Details stage has a fixed
+Save action. Details offers Default and Gallery, with Gallery
 selected initially. Tapping Gallery opens the phone's photo picker. Gallery artwork is
 saved as a private JPEG thumbnail up to 512 px for offline Board and Library
 display. Saved Library clips retain replacement artwork from Imgflip or the
@@ -161,7 +166,36 @@ Native import and cancellation checks are recorded in the
 [file-picker verification record](../docs/play-file-picker-2026-10-18.md).
 
 Build an unsigned Android artifact with `.\scripts\build-play-android.ps1` from
-the repository root. This directory is not nested under `app-client/src` so its source
+the repository root. `-Mode` defaults to `prod` and accepts `free` or `paid` for
+owner QA builds:
+
+```powershell
+.\scripts\build-play-android.ps1 -Mode free -StageOnly
+.\scripts\build-play-android.ps1 -Mode paid -StageOnly
+.\scripts\build-play-android.ps1 -Mode prod -StageOnly
+.\scripts\build-play-android.ps1 -Mode free
+.\scripts\build-play-android.ps1 -Mode paid
+.\scripts\build-play-android.ps1 -Mode prod
+```
+
+`free` and `paid` builds use separate app IDs (`dev.sarunas.soundboard.play.qa.free`
+and `dev.sarunas.soundboard.play.qa.paid`) and visible `Stimmyz QA Free` /
+`Stimmyz QA Paid` labels. They are APK-only and use an isolated, in-memory
+entitlement adapter in place of the production adapter. The adapter marks its
+entitlement `unverified`, cannot call Google Play Billing, and cannot persist a
+Pro grant. QA artifacts are unsigned; use only a disposable developer key for
+emulator installation. The production stage excludes the QA adapter and keeps
+the native Google Play ownership path. Before finalizing APK/AAB artifacts, the
+build scans their extracted payloads and fails if the QA adapter marker, QA
+package IDs or QA labels occur. Production records a successful scan for both
+APK and AAB; QA records the positive adapter marker check in its APK. No build
+mode signs, installs or publishes artifacts.
+
+For same-data Pro-to-Free checks, export a manual ZIP from the paid QA app and
+import it into the separate free QA app. These package IDs have isolated private
+storage. The `paid` simulator is for feature coverage, not a purchase or durable
+entitlement; metadata labels it `Internal QA Pro`. Free is labeled `Internal QA
+Free` in build metadata. This directory is not nested under `app-client/src` so its source
 root, app identity, and package configuration remain distinct from Dev.
 
 Board, Editor and Library share the approved transparent mint Stimmyz PNG,

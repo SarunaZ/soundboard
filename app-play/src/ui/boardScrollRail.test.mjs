@@ -6,6 +6,7 @@ test('rail visibility follows measured overflow in Pages and Scroll modes', () =
   assert.equal(boardNeedsScrollRail({ navigation: 'pages', filteredSoundCount: 60, loadedSoundCount: 15, contentHeight: 700, viewportHeight: 600, latchedVisible: false }), true);
   assert.equal(boardNeedsScrollRail({ navigation: 'scroll', filteredSoundCount: 12, loadedSoundCount: 12, contentHeight: 700, viewportHeight: 600, latchedVisible: false }), true);
   assert.equal(boardNeedsScrollRail({ navigation: 'pages', filteredSoundCount: 12, loadedSoundCount: 12, contentHeight: 0, viewportHeight: 0, latchedVisible: false }), false);
+  assert.equal(boardNeedsScrollRail({ navigation: 'pages', filteredSoundCount: 12, loadedSoundCount: 12, contentHeight: 500, viewportHeight: 0, latchedVisible: false }), false);
 });
 
 test('rail visibility stays latched when reserving rail width changes measured content', () => {

@@ -31,7 +31,11 @@ export interface TransferBoardCollection { version: 1; activeBoardId: string; bo
 export interface TransferManifestV1 { format: 'soundboard-transfer'; version: 1; clips: TransferManifestEntry[] }
 export interface TransferManifestV2 extends Omit<TransferManifestV1, 'version'> { version: 2; boards: TransferBoardCollection }
 export type TransferManifest = TransferManifestV1 | TransferManifestV2;
-export interface TransferSource { directory: Directory; manifest: TransferManifest }
+export interface TransferFileReference { uri: string; name: string }
+export type ListTransferFiles = (treeUri: string) => Promise<TransferFileReference[]>;
+export type StageTransferAudio = (uri: string, expectedSize: number) => Promise<string>;
+export interface TransferFileIndex { filesByName: Map<string, string>; duplicateNames: Set<string> }
+export interface TransferSource { directory: Directory; manifest: TransferManifest; fileIndex?: TransferFileIndex }
 
 export interface LegacyBoardAssignments { version: 1; slots: (string | null)[]; order?: number[] }
 
@@ -226,10 +230,31 @@ function validateManifest(value: unknown): TransferManifest {
   return { format: 'soundboard-transfer', version: 2, clips: manifestClips, boards: validateBoards(row.boards, new Set(manifestClips.map(({ id }) => id))) };
 }
 
-function fileIn(directory: TransferDirectory, name: string): TransferFile | undefined {
-  const files = directory.list().filter((item) => item.name === name && !('list' in item));
-  if (files.length > 1) throw new Error(`The selected folder contains duplicate files named ${name}.`);
-  return files[0] as TransferFile | undefined;
+function indexTransferFiles(directory: TransferDirectory, resolvedFiles?: TransferFileReference[]): TransferFileIndex {
+  const files = resolvedFiles ?? directory.list()
+    .filter((item) => !('list' in item))
+    .map((item) => ({ uri: item.uri, name: item.name }));
+  const filesByName = new Map<string, string>();
+  const duplicateNames = new Set<string>();
+  for (const file of files) {
+    if (!file || typeof file.uri !== 'string' || !file.uri || typeof file.name !== 'string' || !file.name) {
+      throw new Error('The selected folder contains an invalid file entry.');
+    }
+    if (filesByName.has(file.name)) duplicateNames.add(file.name);
+    else filesByName.set(file.name, file.uri);
+  }
+  return { filesByName, duplicateNames };
+}
+
+function fileIn(index: TransferFileIndex, name: string): TransferFile | undefined {
+  if (index.duplicateNames.has(name)) throw new Error(`The selected folder contains duplicate files named ${name}.`);
+  const uri = index.filesByName.get(name);
+  return uri ? new File(uri) as unknown as TransferFile : undefined;
+}
+
+function assertUniqueFileNames(index: TransferFileIndex): void {
+  const duplicateName = index.duplicateNames.values().next().value;
+  if (duplicateName !== undefined) throw new Error(`The selected folder contains duplicate files named ${duplicateName}.`);
 }
 
 function createExportFolder(parent: TransferDirectory): TransferDirectory {
@@ -360,7 +385,7 @@ export async function exportClipsToFolder(clips: TransferClip[], signal?: AbortS
 }
 
 /** Pick and validate exactly one folder selected by the user. */
-export async function pickTransferFolder(signal?: AbortSignal): Promise<TransferSource | null> {
+export async function pickTransferFolder(signal?: AbortSignal, listFiles?: ListTransferFiles): Promise<TransferSource | null> {
   assertNotAborted(signal);
   let directory: Directory;
   const picked = await pickDirectory();
@@ -368,33 +393,58 @@ export async function pickTransferFolder(signal?: AbortSignal): Promise<Transfer
   directory = picked;
   assertNotAborted(signal);
   const root = directory as unknown as TransferDirectory;
-  const manifestFile = fileIn(root, TRANSFER_MANIFEST_NAME);
+  const resolvedFiles = directory.uri.startsWith('content://') && listFiles
+    ? await listFiles(directory.uri)
+    : undefined;
+  assertNotAborted(signal);
+  const fileIndex = indexTransferFiles(root, resolvedFiles);
+  const manifestFile = fileIn(fileIndex, TRANSFER_MANIFEST_NAME);
   if (!manifestFile?.exists) throw new Error('This folder does not contain a complete Soundboard transfer.');
   if (manifestFile.size <= 0 || manifestFile.size > MAX_TRANSFER_MANIFEST_BYTES) throw new Error('The transfer manifest is empty or larger than 1 MiB.');
   let raw: unknown;
   try { raw = JSON.parse(await manifestFile.text()); }
   catch (error) { throw new Error('The transfer manifest is unreadable or incomplete.', { cause: error }); }
   const manifest = validateManifest(raw);
-  const byName = new Map<string, TransferFile>();
-  for (const item of root.list()) {
-    if ('list' in item) continue;
-    if (byName.has(item.name)) throw new Error(`The selected folder contains duplicate files named ${item.name}.`);
-    byName.set(item.name, item as TransferFile);
-  }
+  assertUniqueFileNames(fileIndex);
   for (const entry of manifest.clips) {
     assertNotAborted(signal);
     const name = `${entry.id}.${entry.extension}`;
-    const file = byName.get(name);
+    const file = fileIn(fileIndex, name);
     if (!file?.exists || file.size !== entry.sizeBytes) throw new Error(`Transfer audio file ${name} is missing or incomplete.`);
   }
-  return { directory, manifest };
+  return { directory, manifest, fileIndex };
 }
 
 /** Copy one picked entry into a new app-private destination file and verify it. */
-export async function copyTransferEntry(source: TransferSource, entry: TransferManifestEntry, destination: File, signal?: AbortSignal): Promise<void> {
+export async function copyTransferEntry(
+  source: TransferSource,
+  entry: TransferManifestEntry,
+  destination: File,
+  signal?: AbortSignal,
+  stageTransferAudio?: StageTransferAudio,
+): Promise<void> {
   assertNotAborted(signal);
   if (!source?.directory || !source.manifest?.clips.some((item) => item.id === entry.id && item.extension === entry.extension && item.crc32 === entry.crc32 && item.sizeBytes === entry.sizeBytes)) throw new Error('The selected clip does not belong to this transfer folder.');
-  const input = fileIn(source.directory as unknown as TransferDirectory, `${entry.id}.${entry.extension}`);
+  const fileIndex = source.fileIndex ?? indexTransferFiles(source.directory as unknown as TransferDirectory);
+  const input = fileIn(fileIndex, `${entry.id}.${entry.extension}`);
   if (!input) throw new Error(`Transfer audio file ${entry.id}.${entry.extension} is missing.`);
-  await copyAndVerify(input, destination as unknown as TransferFile, entry.sizeBytes, entry.crc32, signal);
+  let stagedFile: File | null = null;
+  try {
+    let copySource = input;
+    if (input.uri.startsWith('content://') && stageTransferAudio) {
+      const stagedUri = await stageTransferAudio(input.uri, entry.sizeBytes);
+      if (typeof stagedUri !== 'string' || !stagedUri.startsWith('file://')) {
+        throw new Error('The transfer audio could not be staged in app storage.');
+      }
+      stagedFile = new File(stagedUri);
+      assertNotAborted(signal);
+      copySource = stagedFile as unknown as TransferFile;
+    }
+    await copyAndVerify(copySource, destination as unknown as TransferFile, entry.sizeBytes, entry.crc32, signal);
+  } finally {
+    if (stagedFile?.exists) {
+      try { stagedFile.delete(); }
+      catch { /* Keep the copy result or its original validation error authoritative. */ }
+    }
+  }
 }

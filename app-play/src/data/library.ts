@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 
-import { assertNetNewCapacity } from '../monetization/limits.ts';
+import { assertBoardCapacity, assertNetNewCapacity } from '../monetization/limits.ts';
 import { appendClip, generatedClipId, normalizeClipTitle, parseClipCatalog, removeClip, renameClip, type AudioExtension, type ClipCatalog, type SavedClip } from './catalog';
 import { isUuid } from './protocol';
 import { emptyOrRecoveredSnapshot, PLAY_LIBRARY_DIRECTORY, recoverSnapshotTransaction, registerSnapshotParser, writeSnapshot, writeSnapshotTransaction } from './snapshot.ts';
@@ -224,13 +224,9 @@ export function commitImportedClips(prepared: PreparedClipImport, options?: { bo
   };
 }
 
-function occupiedPlacements(collection: import('./boardModel.ts').BoardCollection): number {
-  return collection.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0);
-}
-
 function assertBoardImportCapacity(current: import('./boardModel.ts').BoardCollection, next: import('./boardModel.ts').BoardCollection): void {
   assertNetNewCapacity('boards', current.boards.length, next.boards.length);
-  assertNetNewCapacity('padPlacements', occupiedPlacements(current), occupiedPlacements(next));
+  assertBoardCapacity(current.boards, next.boards);
 }
 
 export function renameLocalClip(id: string, title: string): void {

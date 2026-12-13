@@ -12,6 +12,27 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class PcmWavWriterTest {
+  @Test
+  fun frameLimitTruncatesAReadBlockAtExactlyTheConfiguredDuration() {
+    val file = File.createTempFile("device-audio-duration-limit", ".wav")
+    try {
+      PcmWavWriter(file, sampleRate = 8_000, maxFrames = 800).use { writer ->
+        assertEquals(800, writer.write(ShortArray(1_000), 1_000))
+        assertEquals(800L, writer.frames)
+        assertEquals(0, writer.write(shortArrayOf(6), 1))
+        val result = writer.finish()
+        assertEquals(800L, result.frames)
+        assertEquals(100L, result.durationMs)
+      }
+      RandomAccessFile(file, "r").use { wav ->
+        assertEquals(1_600L, readLe32(wav, 40))
+        assertEquals(1_644L, wav.length())
+      }
+    } finally {
+      file.delete()
+    }
+  }
+
   @Test fun writesPcm16HeaderFromFramesAndSignalStatistics() {
     val file = File.createTempFile("device-audio", ".wav")
     try {

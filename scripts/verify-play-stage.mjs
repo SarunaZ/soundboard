@@ -161,6 +161,9 @@ export function verifyStage(root) {
   if (!fs.statSync(root).isDirectory()) throw new Error('Play stage is not a directory.');
   const files = collectFiles(root);
   if (!files.length) throw new Error('Play stage is empty.');
+  const inventoryPath = path.join(root, 'play-stage-inventory.json');
+  const profile = fs.existsSync(inventoryPath) ? JSON.parse(fs.readFileSync(inventoryPath, 'utf8')).profile : 'prod';
+  if (!['prod', 'free', 'paid'].includes(profile)) throw new Error('Play stage profile must be prod, free, or paid.');
   for (const [relative, expectedHash] of reviewedYarnPatches) {
     const stagedPatch = files.find((entry) => entry.relative === relative);
     if (!stagedPatch) throw new Error(`Reviewed Yarn patch is missing from the Play stage: ${relative}`);
@@ -214,6 +217,29 @@ export function verifyStage(root) {
   if (!/EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED\s*!==\s*['"]false['"]/.test(dynamicConfig)) throw new Error('Play capture plugin must be enabled by default and support an explicit false diagnostic override.');
   if (!dynamicConfig.includes('./plugins/withDeviceAudioCapture')) throw new Error('Play device-audio config plugin is missing from the dynamic configuration.');
   if (!fs.existsSync(path.join(root, 'app-play/plugins/withDeviceAudioCapture.js'))) throw new Error('Play device-audio config plugin is missing from the stage.');
+  const qaAdapterPath = path.join(root, 'app-play/src/monetization/qaBuildAdapter.ts');
+  const productionBillingPath = path.join(root, 'app-play/src/monetization/playBilling.ts');
+  const productionEntryPath = path.join(root, 'app-play/index.ts');
+  if (profile === 'prod') {
+    if (fs.existsSync(qaAdapterPath)) throw new Error('Production stage must exclude the QA entitlement adapter source.');
+    const productionBilling = fs.readFileSync(productionBillingPath, 'utf8');
+    if (!productionBilling.includes('createBillingAdapter(native)') || /STIMMYZ_INTERNAL_QA_ADAPTER|qaBuildAdapter/.test(productionBilling)) {
+      throw new Error('Production stage must retain the genuine Play Billing adapter and exclude QA source markers.');
+    }
+    const entry = fs.readFileSync(productionEntryPath, 'utf8');
+    if (!entry.includes("import App from './App'") || /qaBuildAdapter|STIMMYZ_INTERNAL_QA_ADAPTER/.test(entry)) {
+      throw new Error('Production entrypoint must mount the app directly and exclude QA adapter imports.');
+    }
+  } else {
+    const expectedPackage = `dev.sarunas.soundboard.play.qa.${profile}`;
+    if (!dynamicConfig.includes(expectedPackage) || !dynamicConfig.includes('Stimmyz QA')) throw new Error(`QA app config must label and isolate the ${profile} build.`);
+    if (!fs.existsSync(qaAdapterPath)) throw new Error('QA source stage is missing its build-only entitlement adapter.');
+    const qaAdapter = fs.readFileSync(qaAdapterPath, 'utf8');
+    const stagedBilling = fs.readFileSync(productionBillingPath, 'utf8');
+    if (!qaAdapter.includes('STIMMYZ_INTERNAL_QA_ADAPTER') || stagedBilling !== qaAdapter) throw new Error('QA billing entry must be replaced with the isolated, memory-only adapter.');
+    const qaCode = qaAdapter.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    if (/AsyncStorage|SecureStore|SharedPreferences|DataStore|writeAsStringAsync|setItem\(/i.test(qaCode)) throw new Error('QA entitlement adapter must not persist simulated entitlement state.');
+  }
   if (appConfig.android?.allowBackup !== false) throw new Error('Play must disable Android backup.');
   if (appConfig.android?.usesCleartextTraffic !== false) throw new Error('Play must disable cleartext traffic.');
 

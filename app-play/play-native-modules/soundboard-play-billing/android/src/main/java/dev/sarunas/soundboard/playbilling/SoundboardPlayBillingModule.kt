@@ -297,9 +297,13 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
         val matching = purchases.orEmpty().filter { it.products.contains(PRODUCT_ID) }
         val purchased = matching.firstOrNull { it.purchaseState == Purchase.PurchaseState.PURCHASED }
         if (purchased != null) {
-          grantPurchased(purchased)
-          if (!purchased.isAcknowledged) acknowledge(purchased)
-          finishPurchase("success", "Stimmyz Pro is active.")
+          if (purchased.purchaseToken.isBlank()) {
+            finishPurchase("error", "Google Play returned an incomplete purchase record. Retry or restore purchases to verify ownership.")
+          } else {
+            grantPurchased(purchased)
+            if (!purchased.isAcknowledged) acknowledge(purchased)
+            finishPurchase("success", "Stimmyz Pro is active.")
+          }
         } else if (matching.any { it.purchaseState == Purchase.PurchaseState.PENDING }) {
           val pendingMessage = "Payment is pending. Pro will unlock after Google Play confirms payment."
           status = "pending"
@@ -373,7 +377,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
       ?.apply()
     status = "ready"
     cachedVerifiedPro = isPro
-    if (isPro && verified) scheduleEntitlementExpiry(now, resetDeadline = true)
+    if (isPro && verified) scheduleFreshEntitlementExpiry()
     else {
       entitlementExpiryRunnable?.let(acknowledgementHandler::removeCallbacks)
       entitlementExpiryRunnable = null
@@ -415,7 +419,16 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
     }
   }
 
-  private fun scheduleEntitlementExpiry(remainingMs: Long, resetDeadline: Boolean = false) {
+  private fun scheduleFreshEntitlementExpiry() {
+    entitlementExpiryRunnable?.let(acknowledgementHandler::removeCallbacks)
+    entitlementExpiryRunnable = null
+    entitlementExpiryElapsedRealtime = BillingOfflineGracePolicy.freshGrantDeadlineElapsedRealtime(
+      SystemClock.elapsedRealtime(),
+    )
+    postEntitlementExpiry(entitlementExpiryElapsedRealtime ?: return)
+  }
+
+  private fun scheduleEntitlementExpiry(remainingMs: Long) {
     entitlementExpiryRunnable?.let(acknowledgementHandler::removeCallbacks)
     entitlementExpiryRunnable = null
     if (remainingMs <= 0L) return
@@ -423,9 +436,12 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
       remainingMs,
       SystemClock.elapsedRealtime(),
       entitlementExpiryElapsedRealtime,
-      resetDeadline,
     )
     val deadline = entitlementExpiryElapsedRealtime ?: return
+    postEntitlementExpiry(deadline)
+  }
+
+  private fun postEntitlementExpiry(deadline: Long) {
     val expiry = Runnable {
       val remaining = deadline - SystemClock.elapsedRealtime()
       if (entitlementTier == "pro" && remaining <= 0L) {

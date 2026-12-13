@@ -200,6 +200,22 @@ test('opens a caller-provided MP3 through the same owned staging path and safely
   await editor.disposeLocalAudioSource(source);
 });
 
+test('recording duration cap hides AAC tail padding while imports keep their full duration', async (t) => {
+  const { load } = await harness(t, { seconds: 61, fastWaveform: true });
+  const editor = await load();
+  const selected = { uri: contentUri, name: 'Recording.m4a', type: 'audio/mp4', size: 4, exists: true,
+    async copy(destination) { globalThis.__localAudio.files.set(destination.uri, { displayName: 'Recording.m4a', type: 'audio/mp4', bytes: new Uint8Array([1, 2, 3, 4]) }); } };
+  const source = await editor.openLocalAudioFile(selected, undefined, 'Microphone recording', undefined, { maxDurationMs: 60_000 });
+  assert.equal(source.durationMs, 60_000);
+  const rendered = await editor.renderLocalAudioRange(source, 0, 60_000);
+  assert.equal(rendered.durationMs, 60_000);
+  await editor.disposeLocalAudioSource(source);
+
+  const fullLengthImport = await editor.openLocalAudioFile(selected);
+  assert.equal(fullLengthImport.durationMs, 61_000);
+  await editor.disposeLocalAudioSource(fullLengthImport);
+});
+
 test('picker cancellation retains the current draft while a replacement is opened nondestructively', async (t) => {
   const { state, load } = await harness(t);
   const editor = await load();
@@ -302,6 +318,22 @@ test('rerender invalidates stale handles, enforces min/max duration, and save ac
   await assert.rejects(editor.saveLocalAudioRender(source, currentRender, '  '), /name/);
   assert.equal(state.committed.length, 0);
   await editor.disposeLocalAudioSource(source);
+});
+
+test('adjusting trim removes the preview artifact immediately and rejects its stale handle', async (t) => {
+  const { state, load } = await harness(t);
+  const editor = await load();
+  const source = await editor.pickLocalAudioSource();
+  const render = await editor.renderLocalAudioRange(source, 0, 1_000);
+  assert.equal(state.files.has(render.uri), true);
+  await editor.invalidateLocalAudioRender(source, render);
+  assert.equal(state.files.has(render.uri), false);
+  await editor.invalidateLocalAudioRender(source, render);
+  await assert.rejects(editor.saveLocalAudioRender(source, render, 'Stale preview'), /Render the selected range again/);
+  const next = await editor.renderLocalAudioRange(source, 1_000, 2_000);
+  assert.equal(state.files.has(next.uri), true);
+  await editor.disposeLocalAudioSource(source);
+  assert.equal(state.files.has(next.uri), false);
 });
 
 test('fractional-frame range boundaries keep an exact 60 second slice within the duration cap', async (t) => {

@@ -1,6 +1,6 @@
 import { generatedClipId } from '../data/catalog.ts';
 import { parseBoardCollection, type BoardCollection } from '../data/boardModel.ts';
-import { assertNetNewCapacity } from '../monetization/limits.ts';
+import { assertBoardCapacity, assertNetNewCapacity } from '../monetization/limits.ts';
 
 export interface MergedTransferBoards {
   boards: BoardCollection;
@@ -45,8 +45,7 @@ export function mergeTransferBoards(existingValue: BoardCollection, importedValu
   }
 
   assertNetNewCapacity('boards', existing.boards.length, boards.length);
-  const placements = (collection: BoardCollection) => collection.boards.reduce((total, board) => total + board.pads.filter((pad) => pad.clipId !== null).length, 0);
-  assertNetNewCapacity('padPlacements', placements(existing), placements({ ...existing, boards }));
+  assertBoardCapacity(existing.boards, boards);
   const activeBoardId = importedIds.get(imported.activeBoardId);
   if (!activeBoardId) throw new Error('The transfer does not contain its selected board.');
   return {

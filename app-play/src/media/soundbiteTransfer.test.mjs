@@ -8,11 +8,13 @@ import { emptyBoardCollection } from '../data/boardModel.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-async function harness(t, { failCopy = false, failCopyAt = 1, wrongSize = false, failCommit = false, failQuota = false } = {}) {
+async function harness(t, { failCopy = false, failCopyAt = 1, wrongSize = false, failCommit = false, failQuota = false, nativeModule = null } = {}) {
   const temp = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '.', 'play-transfer-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const state = { files: new Map(), selected: null, copyCalls: [], failCopy, failCopyAt, wrongSize, failCommit, failQuota, boards: null, committedBoards: null, pendingTransaction: false, existingClipIds: new Set() };
+  const state = { files: new Map(), selected: null, copyCalls: [], failCopy, failCopyAt, wrongSize, failCommit, failQuota, boards: null, committedBoards: null, pendingTransaction: false, existingClipIds: new Set(), nativeModule, listTransferFiles: undefined, stageTransferAudio: undefined };
   globalThis.__transfer = state;
+  const expoPath = join(temp, 'fake-expo.mjs');
+  await writeFile(expoPath, `export function requireOptionalNativeModule(){return globalThis.__transfer.nativeModule}`);
   const fsPath = join(temp, 'fake-fs.mjs');
   await writeFile(fsPath, `
 const state=globalThis.__transfer;
@@ -22,8 +24,9 @@ export class File { constructor(...p){this.uri=p.map(x=>x?.uri??x).reduce((a,b)=
   const sharedPath = join(temp, 'folderTransfer.mjs');
   await writeFile(sharedPath, `
 const state=globalThis.__transfer;
-export async function pickTransferFolder(signal){ if(signal?.aborted){const e=new Error('aborted');e.name='AbortError';throw e} return state.selected; }
-export async function copyTransferEntry(source,entry,destination,signal){
+export async function pickTransferFolder(signal,listTransferFiles){ state.listTransferFiles=listTransferFiles; if(signal?.aborted){const e=new Error('aborted');e.name='AbortError';throw e} return state.selected; }
+export async function copyTransferEntry(source,entry,destination,signal,stageTransferAudio){
+  state.stageTransferAudio=stageTransferAudio;
   state.copyCalls.push(destination.uri);
   if(state.files.has(destination.uri)) throw new Error('overwrite refused');
   if(signal?.aborted){const e=new Error('aborted');e.name='AbortError';throw e}
@@ -45,7 +48,8 @@ export function commitImportedClips(prepared,options){if(state.failQuota){const 
   const snapshotPath = join(temp, 'snapshot.mjs');
   await writeFile(snapshotPath, `const state=globalThis.__transfer;export const PLAY_LIBRARY_DIRECTORY={uri:'file:///private/library',create(){}};export function hasPendingSnapshotTransaction(){return state.pendingTransaction}`);
   let source = await readFile(join(root, 'src/media/soundbiteTransfer.ts'), 'utf8');
-  source = source.replace("from 'expo-file-system'", `from '${pathToFileURL(fsPath).href}'`)
+  source = source.replace("from 'expo'", `from '${pathToFileURL(expoPath).href}'`)
+    .replace("from 'expo-file-system'", `from '${pathToFileURL(fsPath).href}'`)
     .replace("from '../../../app-client/src/transfer/folderTransfer'", `from '${pathToFileURL(sharedPath).href}'`)
     .replace("from '../data/library'", `from '${pathToFileURL(libraryPath).href}'`)
     .replace("from '../data/snapshot.ts'", `from '${pathToFileURL(snapshotPath).href}'`)
@@ -189,4 +193,34 @@ test('v2 quota race failure cleans copied files when no transaction journal was 
   await assert.rejects(h.module.importSoundbites(), (error) => error.name === 'QuotaExceededError');
   assert.equal(h.state.pendingTransaction, false);
   assert.equal(h.state.files.has(`file:///private/library/${importedId}.wav`), false);
+});
+
+test('passes native SAF child listing to the transfer picker without collapsing duplicate names', async (t) => {
+  const treeUri = 'content://com.android.providers.downloads.documents/tree/downloads';
+  const listed = [
+    { uri: `${treeUri}/document/42`, name: 'Soundboard-transfer' },
+    { uri: `${treeUri}/document/43`, name: 'Soundboard-transfer' },
+  ];
+  const seen = [];
+  const h = await harness(t, { nativeModule: { async listTransferFiles(uri) { seen.push(uri); return listed; } } });
+  h.state.selected = selected();
+  await h.module.importSoundbites();
+
+  assert.equal(typeof h.state.listTransferFiles, 'function');
+  assert.deepEqual(await h.state.listTransferFiles(treeUri), listed);
+  assert.deepEqual(seen, [treeUri]);
+});
+
+test('passes native cache staging to transfer copy and preserves URI and declared size', async (t) => {
+  const calls = [];
+  const h = await harness(t, { nativeModule: {
+    async listTransferFiles() { return []; },
+    async stageTransferAudio(uri, expectedSize) { calls.push([uri, expectedSize]); return 'file:///cache/staged-transfer.audio'; },
+  } });
+  h.state.selected = selected();
+  await h.module.importSoundbites();
+
+  assert.equal(typeof h.state.stageTransferAudio, 'function');
+  assert.equal(await h.state.stageTransferAudio('content://provider/tree/downloads/document/clip.wav', 4), 'file:///cache/staged-transfer.audio');
+  assert.deepEqual(calls, [['content://provider/tree/downloads/document/clip.wav', 4]]);
 });

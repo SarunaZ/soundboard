@@ -23,21 +23,21 @@ internal object BillingOfflineGracePolicy {
 
     // Exact boundary is still entitled. Post a one millisecond check so the
     // in-process timer expires immediately after that inclusive boundary.
-    return OfflineGraceDecision("pro", "grace", (graceMs - age).coerceAtLeast(1L))
+    return OfflineGraceDecision("pro", "grace", (graceMs - age + 1L).coerceAtLeast(1L))
   }
 
-  /**
-   * A successful ownership check may start a fresh window. Uncertain retries
-   * reuse the established monotonic deadline and therefore cannot extend it.
-   */
+  /** Start a full, inclusive grace window from monotonic time after a fresh Play check. */
+  fun freshGrantDeadlineElapsedRealtime(nowElapsedRealtime: Long): Long =
+    nowElapsedRealtime + GRACE_MS + 1L
+
+  /** Anchor an unverified/cold-cache duration once; later retries keep this deadline. */
   fun deadlineElapsedRealtime(
     remainingMs: Long,
     nowElapsedRealtime: Long,
     currentDeadlineElapsedRealtime: Long?,
-    resetForSuccessfulCheck: Boolean,
   ): Long? {
     if (remainingMs <= 0L) return null
-    if (resetForSuccessfulCheck || currentDeadlineElapsedRealtime == null) {
+    if (currentDeadlineElapsedRealtime == null) {
       return nowElapsedRealtime + remainingMs
     }
     return currentDeadlineElapsedRealtime

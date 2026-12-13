@@ -36,6 +36,8 @@ export function createBillingAdapter(native: NativeBillingBridge | null, now: ()
   };
   const listeners = new Set<(next: BillingSnapshot) => void>();
   let nativeSubscription: { remove(): void } | null = null;
+  let nativeSubscriptionGeneration = 0;
+  let nativeSnapshotVersion = 0;
 
   const notify = () => { for (const listener of [...listeners]) listener(getBillingSnapshot()); };
   function applySnapshot(next: BillingSnapshot): void {
@@ -71,17 +73,30 @@ export function createBillingAdapter(native: NativeBillingBridge | null, now: ()
     snapshot = { ...next, entitlement: getEntitlementState() };
     notify();
   }
+  function applyNativeSnapshot(next: BillingSnapshot): void {
+    nativeSnapshotVersion += 1;
+    applySnapshot(next);
+  }
   function getBillingSnapshot(): BillingSnapshot { return { ...snapshot, entitlement: { ...snapshot.entitlement } }; }
   function subscribeBilling(listener: (next: BillingSnapshot) => void): () => void {
     listeners.add(listener);
     listener(getBillingSnapshot());
     if (native && !nativeSubscription) {
-      nativeSubscription = native.addListener('onBillingSnapshot', applySnapshot);
-      void native.getBillingSnapshot().then(applySnapshot).catch(() => undefined);
+      const generation = ++nativeSubscriptionGeneration;
+      const versionAtReadStart = nativeSnapshotVersion;
+      nativeSubscription = native.addListener('onBillingSnapshot', applyNativeSnapshot);
+      void native.getBillingSnapshot().then((initial) => {
+        if (nativeSubscriptionGeneration !== generation || !nativeSubscription || listeners.size === 0 || nativeSnapshotVersion !== versionAtReadStart) return;
+        applyNativeSnapshot(initial);
+      }).catch(() => undefined);
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0) { nativeSubscription?.remove(); nativeSubscription = null; }
+      if (listeners.size === 0) {
+        nativeSubscription?.remove();
+        nativeSubscription = null;
+        nativeSubscriptionGeneration += 1;
+      }
     };
   }
   const unavailable = (): BillingResult => ({ status: 'unavailable', message: 'Google Play Billing is not available in this build.' });
@@ -92,7 +107,7 @@ export function createBillingAdapter(native: NativeBillingBridge | null, now: ()
   async function initializeBilling(): Promise<void> {
     if (!native) return;
     applySnapshot({ ...snapshot, status: 'connecting', availability: 'loading', entitlement: { ...snapshot.entitlement, status: 'refreshing' } });
-    try { applySnapshot(await native.initializeBilling()); }
+    try { applyNativeSnapshot(await native.initializeBilling()); }
     catch { applySnapshot({ ...snapshot, availability: 'unavailable', status: 'error', message: 'Could not connect to Google Play Billing.', entitlement: { ...snapshot.entitlement, status: 'unverified' } }); }
   }
   async function purchasePro(): Promise<BillingResult> {
@@ -108,7 +123,7 @@ export function createBillingAdapter(native: NativeBillingBridge | null, now: ()
     applySnapshot({ ...snapshot, busy: true, status: 'connecting', message: null });
     try {
       const next = operation === 'restore' ? await native.restorePro() : await native.retryBilling();
-      applySnapshot(next);
+      applyNativeSnapshot(next);
       return next.status === 'error' || next.availability === 'unavailable'
         ? { status: 'error', message: next.message }
         : { status: 'success', message: next.message };

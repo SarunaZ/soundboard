@@ -28,7 +28,7 @@ export function boardNeedsScrollRail(input: {
   latchedVisible: boolean;
 }): boolean {
   const unloadedScrollSounds = input.navigation === 'scroll' && input.filteredSoundCount > input.loadedSoundCount;
-  const measuredOverflow = input.contentHeight > input.viewportHeight + 1;
+  const measuredOverflow = input.viewportHeight > 0 && input.contentHeight > input.viewportHeight + 1;
   return unloadedScrollSounds || measuredOverflow || input.latchedVisible;
 }
 

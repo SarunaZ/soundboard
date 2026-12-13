@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureProReturn } from './draftRecovery.ts';
+import { captureProReturn, shouldPromptForHiddenDraft } from './draftRecovery.ts';
+
+test('a hidden draft blocks starting another creation, while visible or absent drafts do not', () => {
+  assert.equal(shouldPromptForHiddenDraft(true, true), true);
+  assert.equal(shouldPromptForHiddenDraft(true, false), false);
+  assert.equal(shouldPromptForHiddenDraft(false, true), false);
+});
 
 test('opening Pro from a visible draft hides it and records its Library return route', () => {
   assert.deepEqual(captureProReturn({ page: 'library', settingsVisible: false, hasDraft: true, draftHidden: false }), {

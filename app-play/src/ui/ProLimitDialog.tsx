@@ -6,16 +6,16 @@ import type { Theme } from './theme';
 import type { BillingSnapshot } from '../monetization/playBilling';
 import { textColorForBackground } from './contrast';
 
-export type ProLimitKind = 'padPlacements' | 'boards' | 'librarySounds' | 'advancedPlayback';
+export type ProLimitKind = 'padsPerBoard' | 'boards' | 'librarySounds' | 'advancedPlayback';
 const copy: Record<ProLimitKind, { title: string; description: (usage: number, limit: number) => string; secondary: string; glyph: string }> = {
-  padPlacements: { title: 'Your soundboard is full', description: (n, max) => `${n} of ${max} free pad placements used`, secondary: 'Manage my pads', glyph: '▦' },
+  padsPerBoard: { title: 'This board is full', description: (n, max) => `${n} / ${max} pads on this board`, secondary: 'Manage this board', glyph: '▦' },
   boards: { title: 'Room for another board?', description: (n, max) => `${n} of ${max} free boards`, secondary: 'Use my existing boards', glyph: '▤' },
   librarySounds: { title: 'Your library is full', description: (n, max) => `${n} of ${max} free sounds`, secondary: 'Manage my library', glyph: '♫' },
   advancedPlayback: { title: 'Fine-tune every sound', description: () => 'Advanced playback is a Pro feature', secondary: 'Keep standard playback', glyph: '♫' },
 };
 
-export function ProLimitDialog({ visible, kind, count = 0, limit = 0, theme, billing, canSaveLibraryOnly = false, onClose, onUpgrade, onManage, onLibraryOnly }: {
-  visible: boolean; kind: ProLimitKind | null; count?: number; limit?: number; theme: Theme; billing: BillingSnapshot;
+export function ProLimitDialog({ visible, kind, boardName, count = 0, limit = 0, theme, billing, canSaveLibraryOnly = false, onClose, onUpgrade, onManage, onLibraryOnly }: {
+  visible: boolean; kind: ProLimitKind | null; boardName?: string; count?: number; limit?: number; theme: Theme; billing: BillingSnapshot;
   canSaveLibraryOnly?: boolean; onClose: () => void; onUpgrade: () => void; onManage: () => void; onLibraryOnly?: () => void;
 }) {
   const heading = useRef<Text>(null);
@@ -38,12 +38,12 @@ export function ProLimitDialog({ visible, kind, count = 0, limit = 0, theme, bil
         <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.close}><Icon name="close" size={19} color={mutedOnSurface} /></Pressable>
         <View style={[styles.icon, { backgroundColor: theme.surfaceAlt }]}><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.surfaceAlt]), fontSize: 37, lineHeight: 42, fontWeight: '800' }}>{item.glyph}</Text></View>
         <Text style={[styles.kicker, { color: accentOnSurface }]}>STIMMYZ FREE</Text>
-        <Text ref={heading} accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{item.title}</Text>
+        <Text ref={heading} accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{kind === 'padsPerBoard' && boardName ? `${boardName} is full` : item.title}</Text>
         <Text style={[styles.counter, { backgroundColor: theme.surfaceAlt, color: theme.text }]}>{item.description(count, limit)}</Text>
-        <Text style={[styles.body, { color: mutedOnSurface }]}>{kind === 'advancedPlayback' ? 'Your clip still plays normally. These optional controls are included with Stimmyz Pro.' : 'Your existing content stays available. Make room by managing what you have, or unlock more space.'}</Text>
-        <ActionButton label={canPurchase ? `Unlock Pro · ${price}` : 'Explore Stimmyz Pro'} onPress={onUpgrade} theme={theme} variant="primary" buttonStyle={styles.action} />
+        <Text style={[styles.body, { color: mutedOnSurface }]}>{kind === 'advancedPlayback' ? 'Your clip still plays normally. These optional controls are included with Stimmyz Pro.' : kind === 'padsPerBoard' ? 'Your existing pads still play. Remove or replace a pad, or add this sound to another board with space.' : 'Your existing content stays available. Make room by managing what you have, or unlock more space.'}</Text>
+        <ActionButton label={canPurchase ? `Unlock Pro · ${price}` : 'Explore Stimmyz Pro'} onPress={onUpgrade} theme={theme} variant="primary" gradientStops={['#8c51ed', '#a65ee3', '#d779ae']} buttonStyle={styles.action} textStyle={styles.upgradeLabel} />
         <ActionButton label={item.secondary} onPress={onManage} theme={theme} variant="secondary" buttonStyle={styles.action} />
-        {kind === 'padPlacements' && canSaveLibraryOnly && onLibraryOnly ? <ActionButton label="Save in Library only" onPress={onLibraryOnly} theme={theme} variant="secondary" buttonStyle={styles.action} /> : null}
+        {kind === 'padsPerBoard' && canSaveLibraryOnly && onLibraryOnly ? <ActionButton label="Save in Library only" onPress={onLibraryOnly} theme={theme} variant="secondary" buttonStyle={styles.action} /> : null}
         <Text style={[styles.footer, { color: mutedOnSurface }]}>One payment, lifetime access · No subscriptions</Text>
         </ScrollView>
       </Panel>
@@ -59,5 +59,5 @@ const styles = StyleSheet.create({
   icon: { width: 72, height: 72, borderRadius: 23, alignItems: 'center', justifyContent: 'center', marginBottom: 1 },
   kicker: { fontSize: 10, letterSpacing: 1.2, fontWeight: '900' }, title: { fontSize: 22, lineHeight: 27, fontWeight: '900', textAlign: 'center' },
   counter: { borderRadius: 18, paddingHorizontal: 12, paddingVertical: 6, fontSize: 11, fontWeight: '800', textAlign: 'center' },
-  body: { fontSize: 13, lineHeight: 19, textAlign: 'center', paddingHorizontal: 4, marginVertical: 3 }, action: { width: '100%', minHeight: 48, borderRadius: 13 }, footer: { fontSize: 10, lineHeight: 15, textAlign: 'center', marginTop: 1 },
+  body: { fontSize: 13, lineHeight: 19, textAlign: 'center', paddingHorizontal: 4, marginVertical: 3 }, action: { width: '100%', minHeight: 48, borderRadius: 13 }, upgradeLabel: { fontSize: 13, fontWeight: '900' }, footer: { fontSize: 10, lineHeight: 15, textAlign: 'center', marginTop: 1 },
 });

@@ -1,35 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { createAudioPlayer, getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
-import { stop } from '../../../app-client/src/audio/engine';
+import { AccessibilityInfo, Alert, Animated, AppState, BackHandler, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
+import { play, stop, stopPad, subscribePlayback } from '../media/playbackEngine';
 import { useKeyboardInputReveal } from '../../../app-client/src/keyboard/useKeyboardInputReveal';
-import { disposeLocalAudioSource, pickLocalAudioSource, renderLocalAudioRange, saveLocalAudioRender, type LocalAudioRender, type LocalAudioSource } from '../media/localAudio';
+import { disposeLocalAudioSource, invalidateLocalAudioRender, pickLocalAudioSource, renderLocalAudioRange, saveLocalAudioRender, type LocalAudioRender, type LocalAudioSource } from '../media/localAudio';
 import { createLocalAudioRecorder } from '../media/recording';
+import { createDeviceRecordingRightsStorage, RecordingCommandGate, RecordingRightsCoordinator, type RecordingRightsStorage } from '../media/recordingRights';
 import { createDeviceAudioCaptureController, isDeviceAudioCaptureSupported, isDeviceAudioSourceAlreadyOwned, type DeviceAudioCaptureController, type DeviceAudioStatus } from '../media/deviceAudioCapture';
 import { disposeDraftArtwork, type DraftArtwork } from '../media/artwork';
 import type { LocalClip } from '../data/library';
-import { ActionButton, GradientFill, Panel, TextField } from './controls';
+import { ActionButton, GradientFill, Panel } from './controls';
 import type { Theme } from './theme';
-import { iconChoices } from './theme';
 import { padGradientStops } from './PadGradient';
 import { allocateNextPadColorIndex } from '../data/preferences';
 import { formatTime, Waveform } from './Waveform';
 import { pickGalleryArtwork } from './ArtworkPicker';
 import { Icon } from './Icons';
-import { TrimPreviewController, type TrimPreviewState } from '../media/trimPreview';
 import { QuotaExceededError } from '../monetization/limits';
+import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
+import { contrastForeground } from './contrast';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AddSoundSources } from './AddSoundSources';
+import { RecordingRightsModal } from './RecordingRightsModal';
 
 export type AssignmentTarget = { boardId: string; padId?: string; expectedClipId?: string | null } | null;
 export type InitialAction = 'file' | 'record' | 'device-audio';
-type Step = 'source' | 'trim' | 'customize';
+type Step = 'source' | 'trim' | 'test' | 'details';
 type CreationSource = 'mic' | 'device' | 'file';
-
-function blendHex(foreground: string, background: string, foregroundRatio: number): string {
-  const foregroundRgb = foreground.slice(1).match(/.{2}/g)?.map((part) => Number.parseInt(part, 16));
-  const backgroundRgb = background.slice(1).match(/.{2}/g)?.map((part) => Number.parseInt(part, 16));
-  if (!foregroundRgb || !backgroundRgb || foregroundRgb.length !== 3 || backgroundRgb.length !== 3) return background;
-  return `#${foregroundRgb.map((value, index) => Math.round(value * foregroundRatio + backgroundRgb[index]! * (1 - foregroundRatio)).toString(16).padStart(2, '0')).join('')}`;
-}
 
 function waitForForeground(signal: AbortSignal): Promise<boolean> {
   if (AppState.currentState === 'active') return Promise.resolve(true);
@@ -64,21 +61,27 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const [endMs, setEndMs] = useState(0);
   const [fineTune, setFineTune] = useState(false);
   const [name, setName] = useState('');
-  const icon = iconChoices[0]!.id;
+  const icon = 'music';
   const [busy, setBusy] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordingStopped, setRecordingStopped] = useState(false);
   const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
-  const [previewState, setPreviewState] = useState<TrimPreviewState>({ positionMs: 0, playing: false, buffering: false, complete: false, error: null });
-  const [previewReady, setPreviewReady] = useState(false);
+  const [previewPositionMs, setPreviewPositionMs] = useState(0);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewComplete, setPreviewComplete] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceAudioStatus | null>(null);
   const [message, setMessage] = useState('');
+  const [rightsModalVisible, setRightsModalVisible] = useState(false);
+  const [rightsError, setRightsError] = useState('');
   const [libraryQuotaError, setLibraryQuotaError] = useState(false);
   const [artwork, setArtwork] = useState<DraftArtwork | null>(null);
   const [imagePreparing, setImagePreparing] = useState(false);
   const [artworkImageFailed, setArtworkImageFailed] = useState(false);
-  const [artMode, setArtMode] = useState<'default' | 'gallery'>('gallery');
+  const [artMode, setArtMode] = useState<'default' | 'gallery'>('default');
+  const [draftColorIndex, setDraftColorIndex] = useState<number | null>(null);
+  const draftColorIndexRef = useRef<number | null>(null);
   const { fontScale, width: viewportWidth } = useWindowDimensions();
+  const testPadWidth = Math.min(194, viewportWidth * 0.56);
   const stackFineTuneControls = fontScale > 1.2 || viewportWidth < 340;
   const controller = useRef<AbortController | null>(null);
   const sourceRef = useRef<LocalAudioSource | null>(null);
@@ -86,10 +89,11 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const pendingCaptureRef = useRef<LocalAudioSource | null>(null);
   const saveLocked = useRef(false);
   const recorderRef = useRef<ReturnType<typeof createLocalAudioRecorder> | null>(null);
-  const previewControllerRef = useRef<TrimPreviewController | null>(null);
   const previewRequestRef = useRef(0);
-  const previewAbortRef = useRef<AbortController | null>(null);
-  const previewPreparationRef = useRef(false);
+  const previewWasActiveRef = useRef(false);
+  const preparePendingRef = useRef(false);
+  const previewAnimation = useRef({ scale: new Animated.Value(1), opacity: new Animated.Value(1), highlight: new Animated.Value(0) });
+  const [reduceMotion, setReduceMotion] = useState(true);
   const deviceCaptureRef = useRef<DeviceAudioCaptureController | null>(null);
   const deviceRefreshPendingRef = useRef(false);
   const deviceResultHandledRef = useRef(false);
@@ -97,22 +101,33 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const recordingRef = useRef(false);
   const appStateRef = useRef(AppState.currentState);
   const permissionPendingRef = useRef(false);
+  const rightsRequestPendingRef = useRef(false);
+  const rightsAcceptancePendingRef = useRef(false);
+  const rightsOperationTokenRef = useRef(0);
+  const rightsStorageRef = useRef<Promise<RecordingRightsStorage> | null>(null);
+  const recordingGateRef = useRef<RecordingCommandGate | null>(null);
   const mountedRef = useRef(true);
   const initialActionStartedRef = useRef(false);
   const scrollRef = useRef<ScrollView | null>(null);
   const nameInputRef = useRef<TextInput | null>(null);
   const keyboardReveal = useKeyboardInputReveal(scrollRef, true);
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     sourceRef.current = source;
   }, [source]);
 
   useEffect(() => {
-    if (step !== 'trim' && (previewControllerRef.current || previewReady)) resetTrimPreview();
+    if (step !== 'test') resetTrimPreview();
   }, [step]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      rightsOperationTokenRef.current += 1;
+      recordingGateRef.current?.decline();
+      setRightsModalVisible(false);
+      return;
+    }
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (Keyboard.isVisible()) { Keyboard.dismiss(); return true; }
       if (recorderRef.current) { confirmDiscardRecording(); return true; }
@@ -131,15 +146,20 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   }, [active]);
 
   useEffect(() => {
+    let mounted = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => { if (mounted) setReduceMotion(value); }).catch(() => {});
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => { mounted = false; subscription.remove(); };
+  }, []);
+
+  useEffect(() => {
     mountedRef.current = true;
     return () => {
+      rightsOperationTokenRef.current += 1;
+      recordingGateRef.current?.decline();
       mountedRef.current = false;
       controller.current?.abort();
       previewRequestRef.current += 1;
-      previewAbortRef.current?.abort();
-      previewAbortRef.current = null;
-      previewControllerRef.current?.dispose();
-      previewControllerRef.current = null;
       stop();
       recordingRef.current = false;
       const recorder = recorderRef.current;
@@ -170,8 +190,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       void waitForForeground(op.signal).then((foreground) => {
         if (!foreground || op.signal.aborted || !mountedRef.current) return;
         if (initialAction === 'file') void chooseSource();
-        else if (initialAction === 'device-audio') void startDeviceCapture();
-        else void startRecording();
+        else void requestRecordingAction(initialAction);
       });
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
@@ -189,7 +208,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
           void discardActiveRecording();
         } else if (!status.isRecording) {
           recordingRef.current = false; setRecording(false); setRecordingStopped(true);
-          setMessage('Recording reached its 5-minute limit. Stop and use it, or discard it.');
+          setMessage('Recording reached its 60-second limit. Stop and use it, or discard it.');
         }
       }
       if (deviceCaptureRef.current && appStateRef.current === 'active' && !deviceRefreshPendingRef.current) void refreshDeviceCapture();
@@ -204,6 +223,27 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     });
     return () => { clearInterval(timer); subscription.remove(); };
   }, [active]);
+
+  useEffect(() => {
+    if (step !== 'test' || !source) return;
+    const previewPadId = source.id;
+    return subscribePlayback((snapshot) => {
+      const voice = snapshot.voices.find((candidate) => candidate.padId === previewPadId);
+      if (voice) {
+        previewWasActiveRef.current = true;
+        setPreviewPlaying(true);
+        setPreviewPositionMs(Math.min(render?.durationMs ?? 0, voice.position * 1000));
+        setPreviewComplete(false);
+      } else {
+        setPreviewPlaying(false);
+        if (previewWasActiveRef.current) {
+          previewWasActiveRef.current = false;
+          setPreviewPositionMs(render?.durationMs ?? 0);
+          setPreviewComplete(true);
+        }
+      }
+    });
+  }, [step, source, render]);
 
   async function discardActiveRecording() {
     recordingRef.current = false;
@@ -270,6 +310,59 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       const detail = error instanceof Error ? error.message : 'Microphone access was not available.';
       if (mountedRef.current) setMessage(detail);
     } finally { permissionPendingRef.current = false; if (mountedRef.current) setBusy(false); }
+  }
+
+  async function startAuthorizedRecording(action: InitialAction) {
+    if (action === 'record') await startRecording();
+    else if (action === 'device-audio') await startDeviceCapture();
+  }
+
+  async function requestRecordingAction(action: InitialAction) {
+    if (!active || !mountedRef.current || busy || action === 'file' || rightsRequestPendingRef.current || rightsAcceptancePendingRef.current) return;
+    rightsRequestPendingRef.current = true;
+    const token = ++rightsOperationTokenRef.current;
+    setRightsError('');
+    try {
+      rightsStorageRef.current ??= createDeviceRecordingRightsStorage();
+      const rights = new RecordingRightsCoordinator(await rightsStorageRef.current);
+      recordingGateRef.current ??= new RecordingCommandGate(rights);
+      const decision = await recordingGateRef.current.request(action);
+      if (!mountedRef.current || !active || token !== rightsOperationTokenRef.current) return;
+      if (decision.type === 'start') await startAuthorizedRecording(decision.action);
+      else if (decision.type === 'acknowledge') setRightsModalVisible(true);
+    } catch {
+      setMessage('Recording could not start because the local rights acknowledgment could not be checked. Try again.');
+    } finally {
+      rightsRequestPendingRef.current = false;
+    }
+  }
+
+  function dismissRecordingRights() {
+    rightsOperationTokenRef.current += 1;
+    recordingGateRef.current?.decline();
+    setRightsModalVisible(false);
+    setRightsError('');
+  }
+
+  async function acceptRecordingRights() {
+    if (!active || !mountedRef.current || busy || rightsAcceptancePendingRef.current) return;
+    if (!recordingGateRef.current) { dismissRecordingRights(); return; }
+    rightsAcceptancePendingRef.current = true;
+    const token = rightsOperationTokenRef.current;
+    setRightsError('');
+    try {
+      rightsStorageRef.current ??= createDeviceRecordingRightsStorage();
+      const rights = new RecordingRightsCoordinator(await rightsStorageRef.current);
+      recordingGateRef.current ??= new RecordingCommandGate(rights);
+      const action = await recordingGateRef.current.accept();
+      if (!mountedRef.current || !active || token !== rightsOperationTokenRef.current || !action) return;
+      dismissRecordingRights();
+      await startAuthorizedRecording(action);
+    } catch {
+      setRightsError('This acknowledgment could not be saved on this device. Recording remains unavailable. Try again.');
+    } finally {
+      rightsAcceptancePendingRef.current = false;
+    }
   }
 
   async function stopRecording() {
@@ -493,13 +586,26 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     } else await adoptRecording(captured, title, quiet, sourceKind);
   }
 
+  function resetDraftColor() {
+    draftColorIndexRef.current = null;
+    setDraftColorIndex(null);
+  }
+
+  function reserveDraftColor(): number {
+    if (draftColorIndexRef.current !== null) return draftColorIndexRef.current;
+    const index = allocateNextPadColorIndex();
+    draftColorIndexRef.current = index;
+    setDraftColorIndex(index);
+    return index;
+  }
+
   async function adoptRecording(captured: LocalAudioSource, title = 'My recording', quiet = false, sourceKind: CreationSource = 'mic') {
     if (pendingCaptureRef.current === captured) pendingCaptureRef.current = null;
     if (!mountedRef.current) { await disposeLocalAudioSource(captured); return; }
     const current = sourceRef.current;
     if (current) await disposeLocalAudioSource(current);
     if (!mountedRef.current) { await disposeLocalAudioSource(captured); return; }
-    clearArtwork();
+    clearArtwork(); resetDraftColor();
     sourceRef.current = captured; setSource(captured); setName(title); setStartMs(0); setEndMs(Math.min(60_000, captured.durationMs)); setRender(null); setFineTune(false); setStep('trim'); setMessage(quiet ? 'This capture is very quiet. Review the waveform and preview it; retry if you hear no useful audio.' : ''); setBusy(false); setRecordingElapsedMs(0);
   }
 
@@ -531,9 +637,22 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     if (permissionPendingRef.current) { requestCancel(); return; }
     if (recorderRef.current) { confirmDiscardRecording(); return; }
     if (busy && sourceRef.current) { setMessage(saveLocked.current ? 'Saving is in progress. Please wait before leaving.' : 'Please wait for the current operation to finish.'); return; }
-    if (step === 'customize') setStep('trim');
+    if (step === 'details') setStep('test');
+    else if (step === 'test') adjustTrim();
     else if (step === 'trim') { resetTrimPreview(); setStep('source'); }
     else requestCancel();
+  }
+
+  function adjustTrim() {
+    resetTrimPreview();
+    const currentSource = sourceRef.current;
+    const currentRender = render;
+    if (currentSource && currentRender) void invalidateLocalAudioRender(currentSource, currentRender).catch((error) => {
+      if (mountedRef.current) setMessage(error instanceof Error ? error.message : 'Could not clear the previous preview.');
+    });
+    setRender(null);
+    setStep('trim');
+    setMessage('');
   }
 
   async function chooseSource() {
@@ -548,7 +667,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       if (op.signal.aborted) { void disposeLocalAudioSource(picked); return; }
       if (previous) await disposeLocalAudioSource(previous);
       if (op.signal.aborted) { void disposeLocalAudioSource(picked); return; }
-      clearArtwork();
+      clearArtwork(); resetDraftColor();
       sourceRef.current = picked; setSource(picked); setName(picked.title.slice(0, 100)); setStartMs(0); setEndMs(Math.min(60_000, picked.durationMs)); setRender(null); setFineTune(false); setStep('trim'); setMessage('');
     } catch (error) { if (!op.signal.aborted) {
       setStep(previousStep); setMessage(error instanceof Error ? error.message : 'Could not open that audio file.');
@@ -557,13 +676,18 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   }
 
   function setRange(start: number, end: number) {
+    if (preparePendingRef.current) return;
     resetTrimPreview();
     stop();
+    const currentRender = render;
     setStartMs(start); setEndMs(end); setRender(null);
+    if (source && currentRender) void invalidateLocalAudioRender(source, currentRender).catch((error) => {
+      if (mountedRef.current) setMessage(error instanceof Error ? error.message : 'The previous preview could not be cleared yet.');
+    });
   }
 
   function nudge(which: 'start' | 'end', amount: number) {
-    if (!source) return;
+    if (!source || preparePendingRef.current) return;
     const minimum = Math.min(100, source.durationMs);
     const maximum = Math.min(60_000, source.durationMs);
     if (which === 'start') setRange(Math.max(Math.max(0, endMs - maximum), Math.min(endMs - minimum, startMs + amount)), endMs);
@@ -572,78 +696,60 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
 
   function resetTrimPreview() {
     previewRequestRef.current += 1;
-    previewAbortRef.current?.abort();
-    previewAbortRef.current = null;
-    previewControllerRef.current?.dispose();
-    previewControllerRef.current = null;
+    const currentSource = sourceRef.current;
+    if (currentSource) stopPad(currentSource.id);
+    previewWasActiveRef.current = false;
     if (mountedRef.current) {
-      if (previewPreparationRef.current) setBusy(false);
-      previewPreparationRef.current = false;
-      setPreviewState({ positionMs: 0, playing: false, buffering: false, complete: false, error: null });
-      setPreviewReady(false);
+      setPreviewPlaying(false);
+      setPreviewComplete(false);
+      setPreviewPositionMs(0);
     }
   }
 
-  async function preview() {
-    if (!source) return;
-    if (previewControllerRef.current) {
-      if (previewState.playing || previewState.buffering) previewControllerRef.current.pause();
-      else void previewControllerRef.current.play();
-      return;
-    }
+  async function playDraftPreview() {
+    if (!source || !render) return;
     const request = ++previewRequestRef.current;
-    const op = new AbortController(); previewAbortRef.current = op; previewPreparationRef.current = true;
-    setBusy(true); setMessage('Preparing selected audio…');
+    previewWasActiveRef.current = false;
+    setPreviewPlaying(false);
+    setPreviewComplete(false); setPreviewPositionMs(0); setMessage('');
     try {
-      const previewRange = await renderLocalAudioRange(source, startMs, endMs, op.signal);
-      if (op.signal.aborted || request !== previewRequestRef.current || !mountedRef.current || step !== 'trim') return;
-      setRender(previewRange);
-      const player = createAudioPlayer(previewRange.uri, { updateInterval: 40 });
-      const playerController = new TrimPreviewController(player, endMs - startMs, (state) => {
-        if (!mountedRef.current || previewControllerRef.current !== playerController) return;
-        setPreviewState(state);
-        if (state.error) setMessage(`Preview stopped: ${state.error}`);
-        else if (state.complete) setMessage('Preview finished. Play again to replay the selection.');
-      });
-      previewControllerRef.current = playerController;
-      setPreviewReady(true);
-      setMessage('');
-      await playerController.play();
+      await play(render.uri, source.id, { repeat: 'once', gain: 1 });
     }
-    catch (error) { if (!op.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not preview this file.'); }
-    finally {
-      if (previewAbortRef.current === op) previewAbortRef.current = null;
-      if (previewPreparationRef.current && request === previewRequestRef.current && mountedRef.current) {
-        previewPreparationRef.current = false;
-        setBusy(false);
-      }
-    }
+    catch (error) { if (request === previewRequestRef.current && mountedRef.current) setMessage(error instanceof Error ? error.message : 'Could not play this sound.'); }
   }
 
   async function renderRange() {
-    if (!source) return;
+    if (!source || preparePendingRef.current) return;
+    preparePendingRef.current = true;
     resetTrimPreview();
-    const op = new AbortController(); controller.current = op; setBusy(true); setMessage('Rendering your selection…');
+    controller.current?.abort();
+    const op = new AbortController(); controller.current = op; setBusy(true); setMessage('Preparing your sound…');
     try {
-      const rendered = await renderLocalAudioRange(source, startMs, endMs, op.signal);
-      if (op.signal.aborted) return;
-      setRender(rendered); setStep('customize'); setMessage('');
+      reserveDraftColor();
+      const existing = render && render.startMs === startMs && render.endMs === endMs ? render : null;
+      const rendered = existing ?? await renderLocalAudioRange(source, startMs, endMs, op.signal);
+      if (op.signal.aborted || sourceRef.current !== source || controller.current !== op) return;
+      setRender(rendered); setPreviewPositionMs(0); setPreviewComplete(false); setStep('test'); setMessage('');
     } catch (error) {
       if (!op.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not render this range. Choose a shorter section and try again.');
-    } finally { if (!op.signal.aborted) setBusy(false); }
+    } finally {
+      preparePendingRef.current = false;
+      if (!op.signal.aborted) setBusy(false);
+    }
   }
 
   async function save() {
     if (!source || !render || saveLocked.current || imagePreparing) return;
     const cleanName = name.trim();
     if (!cleanName) { setMessage('Give this sound a name before saving.'); return; }
+    const colorIndex = draftColorIndexRef.current;
+    if (colorIndex === null) { setMessage('Preview your sound before saving.'); return; }
     saveLocked.current = true;
     setLibraryQuotaError(false);
     const op = new AbortController(); controller.current = op; setBusy(true); setMessage('Saving to Library…');
     try {
       // Reserve before writing audio so a settings I/O failure cannot leave a
       // committed clip with no stable gradient and invite an accidental retry.
-      const colorIndex = allocateNextPadColorIndex();
       const [color, colorEnd] = padGradientStops(colorIndex);
       const clip = await saveLocalAudioRender(source, render, cleanName, op.signal);
       if (op.signal.aborted) return;
@@ -686,49 +792,43 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
 
   async function chooseGalleryArtwork() {
     if (busy || imagePreparing) return;
-    setArtMode('gallery');
     setImagePreparing(true);
     try {
       const next = await pickGalleryArtwork();
       if (!mountedRef.current) { if (next) disposeDraftArtwork(next); return; }
-      if (next) adoptArtwork(next);
+      if (next) { setArtMode('gallery'); adoptArtwork(next); }
     } catch (error) {
       if (mountedRef.current) setMessage(error instanceof Error ? error.message : 'Could not open that image. Choose another one.');
     } finally { if (mountedRef.current) setImagePreparing(false); }
   }
 
-  const steps: Array<{ id: Step; label: string }> = [{ id: 'source', label: 'Source' }, { id: 'trim', label: 'Trim' }, { id: 'customize', label: 'Details' }];
+  const steps: Array<{ id: Step; label: string }> = [{ id: 'source', label: 'Source' }, { id: 'trim', label: 'Trim' }, { id: 'details', label: 'Details' }];
   const activeIndex = steps.findIndex((item) => item.id === step);
   const deviceActive = Boolean(deviceStatus && ['requesting-permission', 'preparing', 'recording', 'stopping', 'ready'].includes(deviceStatus.state));
+  const previewColors = padGradientStops(draftColorIndex ?? 15);
+  const previewClip: LocalClip | null = source && render ? {
+    id: source.id, title: name.trim() || source.title, durationMs: Math.round(render.durationMs), createdAt: '', extension: 'wav',
+    uri: render.uri, missing: false, icon, color: previewColors[0], colorEnd: previewColors[1], colorIndex: draftColorIndex ?? 15,
+  } : null;
   return <View style={styles.root}>
     <View style={styles.header}>
       <Pressable onPress={goBack} disabled={busy && Boolean(source) && !recordingRef.current} accessibilityRole="button" accessibilityLabel={recording ? 'Discard recording' : step === 'source' ? 'Cancel sound creation' : 'Back'} style={styles.back}><Icon name="back" size={24} color={theme.text} /></Pressable>
-      <Text style={{ color: theme.text, fontSize: 20, fontWeight: '800', flex: 1, textAlign: 'center' }}>Create a sound</Text>
+      <Text style={{ color: theme.text, fontSize: 20, fontWeight: '800', flex: 1, textAlign: 'center' }}>{step === 'test' ? 'Test your sound' : 'Create a sound'}</Text>
       <View style={styles.back} />
     </View>
-    <View accessibilityRole="progressbar" accessibilityLabel={`${steps[activeIndex]!.label}, step ${activeIndex + 1} of 3`} style={styles.progress}>
+    {step !== 'test' ? <View accessibilityRole="progressbar" accessibilityLabel={`${steps[activeIndex]!.label}, step ${activeIndex + 1} of 3`} style={styles.progress}>
       <View pointerEvents="none" style={styles.connectorLayer}>
-        <View style={[styles.connector, { backgroundColor: activeIndex > 0 ? theme.primary : theme.border }]} />
-        <View style={[styles.connector, { backgroundColor: activeIndex > 1 ? theme.primary : theme.border }]} />
+        {steps.slice(1).map((item, index) => <View key={item.id} style={[styles.connector, { backgroundColor: activeIndex > index ? theme.primary : theme.border }]} />)}
       </View>
       {steps.map((item, index) => <View key={item.id} style={styles.progressItem}>
         <View style={[styles.progressDot, { backgroundColor: index <= activeIndex ? theme.primary : theme.raised, borderColor: index <= activeIndex ? theme.primary : theme.border }]}>{index < activeIndex ? <Icon name="check" size={16} color="#fff" /> : <Text style={{ color: index === activeIndex ? '#fff' : theme.muted, fontSize: 12, fontWeight: '800' }}>{index + 1}</Text>}</View>
         <Text numberOfLines={2} style={{ color: index === activeIndex ? theme.focus : theme.muted, fontSize: 11, fontWeight: index === activeIndex ? '800' : '500', textAlign: 'center', flexShrink: 1 }}>{item.label}</Text>
       </View>)}
-    </View>
-    <ScrollView ref={scrollRef} style={styles.scroll} onLayout={keyboardReveal.onViewportLayout} onScroll={keyboardReveal.onScroll} scrollEventThrottle={16} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    </View> : null}
+    <ScrollView ref={scrollRef} style={styles.scroll} onLayout={keyboardReveal.onViewportLayout} onScroll={keyboardReveal.onScroll} scrollEventThrottle={16} contentContainerStyle={step === 'test' ? [styles.testContent, { paddingTop: 28 }] : step === 'trim' ? styles.trimContent : step === 'details' ? styles.detailsContent : styles.content} keyboardShouldPersistTaps="handled">
       {step === 'source' ? <View style={styles.sourceScreen}>
         {!recording && !recordingStopped && !deviceActive ? <>
-          <Text style={{ color: theme.text, fontSize: 18, fontWeight: '800', marginBottom: 4 }}>Where’s your audio from?</Text>
-          {isDeviceAudioCaptureSupported() ? <Pressable onPress={() => void startDeviceCapture()} disabled={busy} accessibilityRole="button" accessibilityLabel="Record device audio from a compatible app" style={[styles.sourceCard, { backgroundColor: theme.surface, borderColor: theme.primary, opacity: busy ? 0.6 : 1 }]}>
-            <View style={[styles.sourceIcon, { backgroundColor: theme.raised }]}><Icon name="music" size={24} color={theme.focus} /></View><View style={styles.sourceCardCopy}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>Record device audio</Text><Text style={{ color: theme.muted }}>Compatible apps only · Android will ask for permission · up to 2 minutes · stays in your private Library</Text></View>
-          </Pressable> : null}
-          <Pressable onPress={() => void startRecording()} disabled={busy} accessibilityRole="button" accessibilityLabel="Record microphone" style={[styles.sourceCard, { backgroundColor: theme.surface, borderColor: theme.border, opacity: busy ? 0.6 : 1 }]}>
-            <View style={[styles.sourceIcon, { backgroundColor: theme.raised }]}><Icon name="mic" size={24} color={theme.focus} /></View><View style={styles.sourceCardCopy}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>Record microphone</Text><Text style={{ color: theme.muted }}>Use your phone microphone</Text></View>
-          </Pressable>
-          <Pressable onPress={() => void chooseSource()} disabled={busy} accessibilityRole="button" accessibilityLabel="Import audio or video from this device" style={[styles.sourceCard, { backgroundColor: theme.surface, borderColor: theme.border, opacity: busy ? 0.6 : 1 }]}>
-            <View style={[styles.sourceIcon, { backgroundColor: theme.raised }]}><Icon name="file" size={24} color={theme.focus} /></View><View style={styles.sourceCardCopy}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>Import audio or video</Text><Text style={{ color: theme.muted }}>Choose a file from this device</Text></View>
-          </Pressable>
+          <AddSoundSources variant="flow" theme={theme} onSelect={(action) => action === 'file' ? void chooseSource() : void requestRecordingAction(action)} disabled={busy} />
           {source ? <Panel theme={theme} style={styles.currentDraft}>
             <Text style={{ color: theme.text, fontWeight: '800' }}>Current draft</Text><Text style={{ color: theme.muted }} numberOfLines={1}>{source.title} · {formatTime(source.durationMs)}</Text>
             <ActionButton label="Continue editing this draft" onPress={() => { setStep('trim'); setMessage(''); }} theme={theme} variant="primary" disabled={busy} />
@@ -737,7 +837,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
         {recording || recordingStopped ? <Panel theme={theme} style={styles.recordingPanel}>
           <View style={styles.recordingHeadline}><View style={styles.recordingDot} /><Text style={{ color: theme.text, fontWeight: '800', fontSize: 18 }}>{recordingStopped ? 'Recording stopped' : 'Recording a sound'}</Text></View>
           <Text accessibilityLiveRegion="polite" style={{ color: theme.text, fontSize: 34, fontVariant: ['tabular-nums'], fontWeight: '800' }}>{formatTime(recordingElapsedMs)}</Text>
-          <Text style={{ color: theme.muted }}>{recordingStopped ? 'The recording reached the 5-minute limit.' : 'Keep this screen open. Recording stops if you leave the app.'}</Text>
+          <Text style={{ color: theme.muted }}>{recordingStopped ? 'The recording reached the 60-second limit.' : 'Keep this screen open. Recording stops if you leave the app.'}</Text>
           <ActionButton label={recordingStopped ? 'Use recording' : 'Stop recording'} icon={recordingStopped ? undefined : '■'} onPress={() => void stopRecording()} theme={theme} variant="recording" disabled={busy} />
           <ActionButton label="Discard" onPress={confirmDiscardRecording} theme={theme} variant="quiet" />
         </Panel> : null}
@@ -751,30 +851,15 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       </View> : null}
 
       {step === 'trim' && source ? <>
-        <View style={[styles.compactSource, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <View style={[styles.compactSourceIcon, { backgroundColor: theme.raised }]}><Icon name={source.title === 'Microphone recording' ? 'mic' : 'music'} size={24} color={theme.focus} /></View>
-          <View style={styles.compactSourceText}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }} numberOfLines={1}>{source.title}</Text><Text style={{ color: theme.muted, fontSize: 12 }}>{formatTime(source.durationMs)} total · Up to 60 seconds</Text></View>
+        <View style={[styles.compactSource, { backgroundColor: theme.surface, borderColor: theme.border, marginBottom: 14 }]}>
+          <View style={[styles.compactSourceIcon, { backgroundColor: '#FFF873', experimental_backgroundImage: 'linear-gradient(135deg, #FFF873 0%, #E8AB19 100%)' }]}><Icon name={source.title === 'Microphone recording' ? 'mic' : 'music'} size={24} color="#FFFFFF" /></View>
+          <View style={styles.compactSourceText}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }} numberOfLines={1}>{source.title}</Text><Text style={{ color: theme.muted, fontSize: 12 }}>{formatTime(source.durationMs)} source · Max saved clip 01:00</Text></View>
         </View>
         <View style={[styles.waveCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <Waveform peaks={source.peaks} durationMs={source.durationMs} startMs={startMs} endMs={endMs} previewPositionMs={previewReady ? startMs + previewState.positionMs : null} previewActive={previewReady} onChange={setRange} theme={theme} />
-          <View style={styles.previewTransport}>
-            <Pressable onPress={() => void preview()} disabled={busy} accessibilityRole="button" accessibilityLabel={previewState.playing || previewState.buffering ? 'Pause preview' : 'Play selected audio preview'} accessibilityState={{ disabled: busy, selected: previewState.playing }}
-              style={({ pressed }) => [styles.previewButton, { backgroundColor: blendHex(theme.accent, theme.surface, 0.18), borderColor: theme.border, opacity: busy ? 0.55 : pressed ? 0.78 : 1 }]}>
-              {previewState.playing || previewState.buffering ? <Text style={{ color: theme.accent, fontSize: 19, fontWeight: '900', lineHeight: 22 }}>Ⅱ</Text> : <Icon name="play" size={20} color={theme.accent} />}
-              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>{busy ? 'Preparing…' : previewState.playing || previewState.buffering ? 'Pause' : 'Play'}</Text>
-            </Pressable>
-            <View style={styles.previewProgress}>
-              <View accessibilityRole="progressbar" accessibilityLabel="Selected audio preview progress" accessibilityValue={{ min: 0, max: 100, now: Math.round((previewState.positionMs / Math.max(1, endMs - startMs)) * 100) }} style={[styles.previewTrack, { backgroundColor: theme.raised }]}>
-                <View style={[styles.previewFill, { width: `${Math.min(100, Math.max(0, (previewState.positionMs / Math.max(1, endMs - startMs)) * 100))}%`, backgroundColor: theme.primary }]} />
-              </View>
-              <View style={styles.previewTimes}>
-                <Text numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={`Elapsed ${formatTime(previewState.positionMs)}${previewState.buffering ? ', buffering' : ''}`} accessibilityLiveRegion="polite" style={{ color: theme.text, fontVariant: ['tabular-nums'], fontSize: 11, fontWeight: '700' }}>{formatTime(previewState.positionMs)}{previewState.buffering ? ' · Buffering' : ''}</Text>
-                <Text numberOfLines={1} accessibilityLabel={`Total ${formatTime(endMs - startMs)}`} style={{ color: theme.text, fontVariant: ['tabular-nums'], fontSize: 11, fontWeight: '700' }}>{formatTime(endMs - startMs)}</Text>
-              </View>
-            </View>
-          </View>
+          <Waveform peaks={source.peaks} durationMs={source.durationMs} startMs={startMs} endMs={endMs} onChange={setRange} theme={theme} />
+          <View style={styles.trimGuard}><Text style={[styles.trimGuardCopy, { color: theme.muted }]}>Selected clip <Text style={{ color: theme.accent, fontWeight: '900' }}>≤ 01:00</Text></Text><Text style={[styles.trimGuardCopy, styles.trimGuardRight, { flex: 2, color: theme.muted }]}>Long imports are trimmed, not discarded</Text></View>
         </View>
-        <Panel theme={theme} style={styles.finePanel}>
+        <Panel theme={theme} style={[styles.finePanel, { marginTop: 14 }]}>
           <Pressable onPress={() => setFineTune(!fineTune)} disabled={busy} accessibilityRole="button" accessibilityState={{ expanded: fineTune }} accessibilityLabel={fineTune ? 'Hide fine tune controls' : 'Show fine tune controls'} style={styles.fineDisclosure}>
             <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Fine tune</Text>
             <View style={styles.fineRight}><Text style={{ color: theme.muted, fontWeight: '500', fontSize: 11 }}>(optional)</Text><Icon name="chevron" size={18} color={theme.muted} /></View>
@@ -788,27 +873,40 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
             </View>)}
           </View> : null}
         </Panel>
-        <Text style={{ color: theme.muted, fontSize: 11, lineHeight: 16 }}>Drag both waveform handles to select the moment. Fine tune is optional.</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={busy ? 'Preparing preview on a pad' : 'Preview this trim on a pad'} disabled={busy} onPress={() => void renderRange()} style={({ pressed }) => [styles.trimPrimary, { backgroundColor: theme.primaryGradient[0], experimental_backgroundImage: `linear-gradient(110deg, ${theme.primaryGradient[0]} 0%, ${theme.primaryGradient[1]} 100%)`, opacity: busy ? 0.45 : pressed ? 0.82 : 1 }]}>
+          <Icon name="play" size={18} color="#FFFFFF" /><Text style={styles.trimPrimaryLabel}>{busy ? 'Preparing…' : 'Preview on a pad'}</Text><Icon name="arrow-right" size={16} color="#FFFFFF" />
+        </Pressable>
       </> : null}
 
-      {step === 'customize' && source && render ? <>
-        <Text style={{ color: theme.text, fontSize: 18, fontWeight: '800', marginBottom: -6 }}>Make it yours <Icon name="spark" size={16} color={theme.secondary} /></Text>
-        <Panel theme={theme} style={styles.artworkPreviewCard}>
+      {step === 'test' && source && render && previewClip ? <View style={styles.testScreen}>
+        <Animated.View style={[styles.testPad, { width: testPadWidth, borderColor: theme.border, transform: [{ scale: previewAnimation.current.scale }], opacity: previewAnimation.current.opacity }]}>
+          <Pressable onPress={() => void playDraftPreview()} onPressIn={() => pressSoundPadAnimation(previewAnimation.current, reduceMotion)} onPressOut={() => releaseSoundPadAnimation(previewAnimation.current, reduceMotion)} accessibilityRole="button" accessibilityLabel={`Play ${previewClip.title}`} accessibilityState={{ selected: previewPlaying }} style={StyleSheet.absoluteFill}>
+            <SoundPad clip={previewClip} label={previewClip.title} theme={theme} color={previewColors[0]} foreground={contrastForeground(previewColors[0])} gradientStops={previewColors} progress={previewPlaying ? Math.min(1, previewPositionMs / Math.max(1, render.durationMs)) : previewComplete ? 1 : 0} artworkUri={artwork && !artworkImageFailed ? artwork.uri : null} onArtworkError={() => setArtworkImageFailed(true)} highlight={previewAnimation.current.highlight} />
+          </Pressable>
+        </Animated.View>
+        <Text accessibilityLiveRegion="polite" accessibilityLabel={`Elapsed ${formatTime(previewPositionMs)}, total ${formatTime(render.durationMs)}`} style={[styles.testTimes, { color: theme.text }]}>{formatTime(previewPositionMs)} / {formatTime(render.durationMs)}</Text>
+      </View> : null}
+
+      {step === 'details' && source && render ? <>
+        <Text style={[styles.detailsTitle, { color: theme.text }]}>Make it yours <Icon name="spark" size={16} color={theme.secondary} /></Text>
+        <Panel theme={theme} style={[styles.artworkPreviewCard, styles.artworkPreviewCardDetails]}>
           <View style={[styles.artworkPreview, { backgroundColor: theme.raised }]}>
             {artwork && !artworkImageFailed ? <Image source={{ uri: artwork.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setArtworkImageFailed(true)} /> : <><GradientFill colors={theme.primaryGradient} vertical /><Icon name="music" size={37} color="#fff" /></>}
           </View>
           <View style={styles.artworkSummary}>
-            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 16 }}>{artwork ? 'Gallery picture selected' : artMode === 'default' ? 'Default icon' : 'Optional artwork'}</Text>
-            <Text style={{ color: theme.muted, lineHeight: 18 }}>{artwork ? 'This Gallery picture will be saved on this device with your sound.' : artMode === 'default' ? 'Your pad will use the default music icon.' : 'Choose a Gallery picture for your pad, or select Default to use the music icon.'}</Text>
+            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{artwork ? 'Gallery picture selected' : 'Optional artwork'}</Text>
+            <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 18 }}>{artwork ? 'This Gallery picture will be saved on this device with your sound.' : 'Choose a picture from your phone or keep the default music icon.'}</Text>
           </View>
         </Panel>
         <Text style={[styles.fieldLabel, { color: theme.muted }]}>SOUNDBITE NAME</Text>
-        <TextField inputRef={nameInputRef} onFocus={() => { if (nameInputRef.current) keyboardReveal.onFocus(nameInputRef.current); }} onBlur={() => { if (nameInputRef.current) keyboardReveal.onBlur(nameInputRef.current); }} value={name} onChangeText={(value) => setName(value.slice(0, 100))} placeholder="Name this sound" theme={theme} maxLength={100} />
+        <TextInput ref={nameInputRef} onFocus={() => { if (nameInputRef.current) keyboardReveal.onFocus(nameInputRef.current); }} onBlur={() => { if (nameInputRef.current) keyboardReveal.onBlur(nameInputRef.current); }} value={name} onChangeText={(value) => setName(value.slice(0, 100))} placeholder="Name this sound" placeholderTextColor={theme.muted} maxLength={100} selectionColor={theme.focus} accessibilityLabel="Soundbite name" style={[styles.soundNameInput, { color: theme.text, backgroundColor: theme.surface, borderColor: theme.border }]} />
         <View style={styles.artOptions}>
           <Pressable onPress={() => { if (busy || imagePreparing) return; setArtMode('default'); clearArtwork(); }} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityState={{ selected: artMode === 'default', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'default' ? theme.raised : theme.surface, borderColor: artMode === 'default' ? theme.focus : theme.border, borderWidth: artMode === 'default' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="music" size={22} color={theme.focus} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Default</Text></Pressable>
           <Pressable onPress={() => void chooseGalleryArtwork()} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityLabel="Open gallery" accessibilityState={{ selected: artMode === 'gallery', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'gallery' ? theme.raised : theme.surface, borderColor: artMode === 'gallery' ? theme.focus : theme.border, borderWidth: artMode === 'gallery' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="image" size={22} color={theme.focus} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Open gallery</Text></Pressable>
         </View>
-        <Text style={{ color: theme.muted, lineHeight: 20 }}>{artwork ? 'Your sound and Gallery picture will be stored on this device.' : artMode === 'default' ? 'Your sound will be stored on this device with the default music icon.' : 'Choose a Gallery picture to add artwork, or select Default to keep the music icon.'}</Text>
+        <Text style={[styles.detailHint, { color: theme.muted }]}>{artwork ? 'Your sound and Gallery picture will be stored on this device for offline use.' : 'Artwork is optional. Images you choose stay on this device for offline use. You can save a picture from your browser to your gallery first.'}</Text>
+        <View style={styles.flowSpacer} />
+        <ActionButton label={busy ? 'Saving…' : imagePreparing ? 'Preparing image…' : 'Save soundbite'} onPress={() => void save()} theme={theme} variant="primary" disabled={busy || imagePreparing || !name.trim()} buttonStyle={styles.detailsSave} />
       </> : null}
       {message ? <Text accessibilityLiveRegion="polite" style={{ color: libraryQuotaError || /could not|failed|microphone access is off|denied|recording is empty|too short|stopped when the app/i.test(message.toLowerCase()) ? theme.danger : theme.muted }}>{message}</Text> : null}
       {libraryQuotaError ? <View style={styles.quotaActions}>
@@ -817,14 +915,14 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       </View> : null}
     </ScrollView>
     {step === 'source' && !recording && !recordingStopped ? <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.background }]}><ActionButton label="Cancel" onPress={requestCancel} theme={theme} variant="secondary" disabled={busy && Boolean(source)} /></View> : null}
-    {step === 'trim' ? <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.background }]}><ActionButton label={busy ? 'Working…' : 'Next'} onPress={() => void renderRange()} theme={theme} variant="primary" disabled={busy} /></View> : null}
-    {step === 'customize' ? <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.background }]}><ActionButton label={busy ? 'Saving…' : imagePreparing ? 'Preparing image…' : 'Save soundbite'} onPress={() => void save()} theme={theme} variant="primary" disabled={busy || imagePreparing || !name.trim()} /></View> : null}
+    {step === 'test' ? <View style={[styles.footer, styles.testFooter, { borderTopColor: theme.border, backgroundColor: theme.background, paddingBottom: Math.max(10, insets.bottom) }]}><ActionButton label="Adjust trim" onPress={adjustTrim} theme={theme} variant="secondary" buttonStyle={{ flex: 1 }} /><ActionButton label="Continue" onPress={() => setStep('details')} theme={theme} variant="primary" buttonStyle={{ flex: 1 }} /></View> : null}
+    <RecordingRightsModal visible={rightsModalVisible} theme={theme} error={rightsError} onDismiss={dismissRecordingRights} onAccept={() => void acceptRecordingRights()} />
   </View>;
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 }, header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 12 }, back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   progress: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', paddingBottom: 16 }, progressItem: { flex: 1, alignItems: 'center', gap: 5 }, progressDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', zIndex: 1 }, connectorLayer: { position: 'absolute', top: 13, left: '16.666%', right: '16.666%', height: 2, flexDirection: 'row' }, connector: { height: 2, flex: 1 },
-  scroll: { flex: 1 }, content: { gap: 12, paddingBottom: 20 }, card: { gap: 14 }, sourceScreen: { gap: 10, paddingTop: 4 }, sourceCard: { minHeight: 82, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 }, sourceIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, sourceCardCopy: { flex: 1, gap: 4 }, currentDraft: { gap: 10 }, recordingPanel: { minHeight: 230, justifyContent: 'center', alignItems: 'center', gap: 16, borderColor: '#ff526b' }, recordingHeadline: { flexDirection: 'row', alignItems: 'center', gap: 10 }, recordingDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#ff304f' }, compactSource: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1 }, compactSourceIcon: { width: 55, height: 55, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, compactSourceText: { flex: 1, gap: 2, minWidth: 0 }, waveCard: { borderRadius: 18, borderWidth: 1, padding: 15, gap: 0 }, previewTransport: { flexDirection: 'column', alignItems: 'stretch', gap: 10, marginTop: 4 }, previewButton: { minHeight: 48, width: '100%', paddingHorizontal: 12, borderWidth: 1, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, previewProgress: { width: '100%', minWidth: 0, gap: 7 }, previewTrack: { height: 6, borderRadius: 3, overflow: 'hidden' }, previewFill: { height: '100%', borderRadius: 3 }, previewTimes: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 }, finePanel: { paddingHorizontal: 12, paddingVertical: 10, gap: 0, borderRadius: 17 }, fineDisclosure: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, fineRight: { flexDirection: 'row', alignItems: 'center', gap: 8 }, fineControls: { gap: 10, paddingBottom: 12 }, tuneSection: { flexDirection: 'row', alignItems: 'center', gap: 8 }, tuneSectionStacked: { flexDirection: 'column', alignItems: 'stretch', gap: 6 }, tuneLabels: { flexDirection: 'row', alignItems: 'center', gap: 2 }, tuneLabelsStacked: { justifyContent: 'space-between' }, tuneButtons: { flex: 1, flexDirection: 'row', flexWrap: 'nowrap', gap: 4 }, tuneButtonsGrid: { flex: 0, width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, tuneButton: { minHeight: 44, minWidth: 0, flex: 1, borderRadius: 12, borderWidth: 1, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, tuneButtonGrid: { minHeight: 48, flex: 0, width: '47%' },
-  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 7 }, fieldLabel: { color: '#baa8ad', fontSize: 10, fontWeight: '800', letterSpacing: 0.5, marginTop: 8, marginBottom: -5 }, artOptions: { flexDirection: 'row', gap: 8 }, artOption: { flex: 1, minHeight: 82, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, quotaActions: { flexDirection: 'row', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  scroll: { flex: 1 }, content: { gap: 12, paddingBottom: 20 }, testContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 54, paddingBottom: 12 }, testScreen: { width: '100%', alignItems: 'center', justifyContent: 'center', gap: 16 }, testPad: { width: 210, aspectRatio: 0.88, maxWidth: '100%', borderWidth: 1, borderRadius: 20, overflow: 'hidden' }, testTimes: { fontSize: 14, fontVariant: ['tabular-nums'], fontWeight: '700', textAlign: 'center' }, testFooter: { flexDirection: 'row', gap: 10 }, card: { gap: 14 }, sourceScreen: { gap: 10, paddingTop: 4 }, sourceCard: { minHeight: 82, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 }, sourceIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, sourceCardCopy: { flex: 1, gap: 4 }, currentDraft: { gap: 10 }, recordingPanel: { minHeight: 230, justifyContent: 'center', alignItems: 'center', gap: 16, borderColor: '#ff526b' }, recordingHeadline: { flexDirection: 'row', alignItems: 'center', gap: 10 }, recordingDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#ff304f' }, compactSource: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1 }, compactSourceIcon: { width: 55, height: 55, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, compactSourceText: { flex: 1, gap: 2, minWidth: 0 }, waveCard: { borderRadius: 18, borderWidth: 1, padding: 15, gap: 0 }, finePanel: { paddingHorizontal: 12, paddingVertical: 10, gap: 0, borderRadius: 17 }, fineDisclosure: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, fineRight: { flexDirection: 'row', alignItems: 'center', gap: 8 }, fineControls: { gap: 10, paddingBottom: 12 }, tuneSection: { flexDirection: 'row', alignItems: 'center', gap: 8 }, tuneSectionStacked: { flexDirection: 'column', alignItems: 'stretch', gap: 6 }, tuneLabels: { flexDirection: 'row', alignItems: 'center', gap: 2 }, tuneLabelsStacked: { justifyContent: 'space-between' }, tuneButtons: { flex: 1, flexDirection: 'row', flexWrap: 'nowrap', gap: 4 }, tuneButtonsGrid: { flex: 0, width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, tuneButton: { minHeight: 44, minWidth: 0, flex: 1, borderRadius: 12, borderWidth: 1, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, tuneButtonGrid: { minHeight: 48, flex: 0, width: '47%' },
+  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreviewCardDetails: { marginBottom: 19 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 7 }, detailsTitle: { fontSize: 18, lineHeight: 22, fontWeight: '800', marginBottom: 11 }, fieldLabel: { color: '#baa8ad', fontSize: 11, lineHeight: 15, fontWeight: '800', letterSpacing: 1.1, marginTop: 18, marginBottom: 7 }, soundNameInput: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 13, fontSize: 16 }, artOptions: { flexDirection: 'row', gap: 8, marginVertical: 16 }, artOption: { flex: 1, minHeight: 88, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, detailHint: { fontSize: 12, lineHeight: 18 }, detailsSave: { minHeight: 54, marginTop: 14, borderRadius: 14 }, trimContent: { gap: 0, flexGrow: 1, paddingBottom: 20 }, detailsContent: { gap: 0, flexGrow: 1, paddingBottom: 20 }, flowSpacer: { flexGrow: 1, minHeight: 12 }, trimGuard: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 11 }, trimGuardCopy: { flex: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' }, trimGuardRight: { textAlign: 'right' }, trimPrimary: { minHeight: 54, borderRadius: 14, marginTop: 14, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 }, trimPrimaryLabel: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' }, quotaActions: { flexDirection: 'row', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

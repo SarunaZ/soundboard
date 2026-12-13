@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from 'expo';
 import { File } from 'expo-file-system';
 import { pickTransferFolder, copyTransferEntry } from '../../../app-client/src/transfer/folderTransfer';
 import type { SavedClip } from '../../../app-client/src/editor/catalog';
@@ -12,6 +13,13 @@ export interface SoundbiteImportResult {
   boardsAdded?: number;
 }
 
+type NativeTransferListingModule = {
+  listTransferFiles(treeUri: string): Promise<Array<{ uri: string; name: string }>>;
+  stageTransferAudio(uri: string, expectedSize: number): Promise<string>;
+};
+
+const nativeTransferListing = requireOptionalNativeModule<NativeTransferListingModule>('SoundboardDeviceAudio');
+
 function checkAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     const error = new Error('Import canceled.');
@@ -22,7 +30,13 @@ function checkAborted(signal?: AbortSignal): void {
 
 /** Copy a validated Soundboard transfer into Play's private Library as one catalog update. */
 export async function importSoundbites(signal?: AbortSignal): Promise<SoundbiteImportResult | null> {
-  const selected = await pickTransferFolder(signal);
+  const listTransferFiles = nativeTransferListing?.listTransferFiles
+    ? nativeTransferListing.listTransferFiles.bind(nativeTransferListing)
+    : undefined;
+  const stageTransferAudio = nativeTransferListing?.stageTransferAudio
+    ? nativeTransferListing.stageTransferAudio.bind(nativeTransferListing)
+    : undefined;
+  const selected = await pickTransferFolder(signal, listTransferFiles);
   if (!selected) return null;
   checkAborted(signal);
 
@@ -43,7 +57,7 @@ export async function importSoundbites(signal?: AbortSignal): Promise<SoundbiteI
       if (!entry) throw new Error('The selected folder manifest changed while importing.');
       const destination = new File(PLAY_LIBRARY_DIRECTORY, `${clip.id}.${clip.extension ?? 'm4a'}`);
       if (destination.exists) throw new Error(`A private audio file already exists for “${clip.title}”. The import was stopped to protect it.`);
-      await copyTransferEntry(selected, entry, destination, signal);
+      await copyTransferEntry(selected, entry, destination, signal, stageTransferAudio);
       copied.push(destination);
       checkAborted(signal);
       if (!destination.exists || destination.size !== entry.sizeBytes) {

@@ -14,6 +14,9 @@ class BillingOfflineGracePolicyTest {
     assertEquals("grace", atBoundary.status)
     assertEquals(1L, atBoundary.remainingMs)
 
+    val atGrant = BillingOfflineGracePolicy.evaluate(true, verifiedAt, verifiedAt)
+    assertEquals(BillingOfflineGracePolicy.GRACE_MS + 1L, atGrant.remainingMs)
+
     val afterBoundary = BillingOfflineGracePolicy.evaluate(true, verifiedAt, boundary + 1L)
     assertEquals("free", afterBoundary.tier)
     assertEquals("expired", afterBoundary.status)
@@ -30,12 +33,29 @@ class BillingOfflineGracePolicyTest {
   }
 
   @Test
+  fun `fresh grant deadline uses a seven day monotonic duration`() {
+    val verifiedAtWallClock = 1_700_000_000_000L
+    val grantAtElapsedRealtime = 8_000L
+    val grant = BillingOfflineGracePolicy.evaluate(true, verifiedAtWallClock, verifiedAtWallClock)
+    val deadline = BillingOfflineGracePolicy.freshGrantDeadlineElapsedRealtime(grantAtElapsedRealtime)
+
+    assertEquals(grantAtElapsedRealtime + grant.remainingMs, deadline)
+    assertEquals(
+      false,
+      BillingOfflineGracePolicy.deadlineHasPassed(deadline, grantAtElapsedRealtime + BillingOfflineGracePolicy.GRACE_MS),
+    )
+    assertEquals(
+      true,
+      BillingOfflineGracePolicy.deadlineHasPassed(deadline, grantAtElapsedRealtime + BillingOfflineGracePolicy.GRACE_MS + 1L),
+    )
+  }
+
+  @Test
   fun `repeated uncertain refreshes keep the original monotonic deadline`() {
     val firstDeadline = BillingOfflineGracePolicy.deadlineElapsedRealtime(
       remainingMs = 6_000L,
       nowElapsedRealtime = 4_000L,
       currentDeadlineElapsedRealtime = null,
-      resetForSuccessfulCheck = false,
     )
     assertEquals(10_000L, firstDeadline ?: -1L)
 
@@ -43,17 +63,13 @@ class BillingOfflineGracePolicyTest {
       remainingMs = 5_000L,
       nowElapsedRealtime = 8_000L,
       currentDeadlineElapsedRealtime = firstDeadline,
-      resetForSuccessfulCheck = false,
     )
     assertEquals(firstDeadline ?: -1L, afterRetry ?: -2L)
 
-    val afterFreshOwnershipCheck = BillingOfflineGracePolicy.deadlineElapsedRealtime(
-      remainingMs = BillingOfflineGracePolicy.GRACE_MS,
-      nowElapsedRealtime = 8_000L,
-      currentDeadlineElapsedRealtime = firstDeadline,
-      resetForSuccessfulCheck = true,
-    )
-    assertEquals(8_000L + BillingOfflineGracePolicy.GRACE_MS, afterFreshOwnershipCheck ?: -1L)
+    val afterFreshOwnershipCheck = BillingOfflineGracePolicy.freshGrantDeadlineElapsedRealtime(8_000L)
+    assertEquals(8_000L + BillingOfflineGracePolicy.GRACE_MS + 1L, afterFreshOwnershipCheck)
+    assertEquals(false, BillingOfflineGracePolicy.deadlineHasPassed(afterFreshOwnershipCheck, afterFreshOwnershipCheck - 1L))
+    assertEquals(true, BillingOfflineGracePolicy.deadlineHasPassed(afterFreshOwnershipCheck, afterFreshOwnershipCheck))
     assertEquals(false, BillingOfflineGracePolicy.deadlineHasPassed(firstDeadline, 9_999L))
     assertEquals(true, BillingOfflineGracePolicy.deadlineHasPassed(firstDeadline, 10_000L))
     assertEquals(false, BillingOfflineGracePolicy.deadlineHasPassed(null, 10_000L))

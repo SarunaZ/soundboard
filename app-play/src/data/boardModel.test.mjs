@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   addClipToBoardModel,
+  boardDeletionErrorMessage,
   clearPadModel,
   createBoardModel,
   deleteBoardModel,
@@ -95,6 +96,20 @@ test('board create/select and clip assignment preserve the collection and explic
   assert.equal(assigned.activeBoardId, initial.activeBoardId);
 });
 
+test('repeating an append for the same sound is idempotent while another board remains independent', () => {
+  const initial = emptyBoardCollection();
+  const firstBoardId = initial.activeBoardId;
+  const firstAppend = addClipToBoardModel(initial, clipA, firstBoardId);
+  const retry = addClipToBoardModel(firstAppend, clipA, firstBoardId);
+  assert.deepEqual(retry, firstAppend);
+
+  const withSecond = createBoardModel(firstAppend, 'Second');
+  const secondBoardId = withSecond.activeBoardId;
+  const onSecondBoard = addClipToBoardModel(withSecond, clipA, secondBoardId);
+  assert.equal(onSecondBoard.boards.find(({ id }) => id === firstBoardId).pads.filter(({ clipId }) => clipId === clipA).length, 1);
+  assert.equal(onSecondBoard.boards.find(({ id }) => id === secondBoardId).pads.filter(({ clipId }) => clipId === clipA).length, 1);
+});
+
 test('renaming a board trims its name while preserving pads, preferences, other boards, and selection', () => {
   const initial = emptyBoardCollection();
   const boardId = initial.activeBoardId;
@@ -137,6 +152,25 @@ test('board deletion removes only the selected board, retains clips, and selects
   assert.throws(() => deleteBoardModel(deletedActive, firstId), /Keep the default board/);
   assert.throws(() => deleteBoardModel(state, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'), /board no longer exists/);
   assert.throws(() => deleteBoardModel(state, firstId), /Keep the default board/);
+});
+
+test('board deletion eligibility protects the renamed default and the last remaining board', () => {
+  const initial = createBoardModel(emptyBoardCollection(), 'Second');
+  const defaultId = initial.boards[0].id;
+  const secondId = initial.boards[1].id;
+  const renamed = renameBoardModel(initial, defaultId, 'Renamed Main');
+
+  assert.equal(boardDeletionErrorMessage(renamed, defaultId), 'Keep the default board. You can rename it or remove its pad assignments.');
+  assert.equal(boardDeletionErrorMessage(renamed, secondId), null);
+  assert.equal(boardDeletionErrorMessage(deleteBoardModel(renamed, secondId), defaultId), 'Keep the default board. You can rename it or remove its pad assignments.');
+  assert.equal(boardDeletionErrorMessage(emptyBoardCollection(), 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'), 'The selected board no longer exists.');
+
+  const singleCustomBoard = parseBoardCollection({
+    ...emptyBoardCollection(),
+    activeBoardId: secondId,
+    boards: [{ ...initial.boards[1], id: secondId }],
+  });
+  assert.equal(boardDeletionErrorMessage(singleCustomBoard, secondId), 'Keep at least one board.');
 });
 
 test('board reorder moves complete records, persists order, and keeps active selection stable', () => {

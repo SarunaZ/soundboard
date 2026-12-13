@@ -20,7 +20,7 @@ export class File {
   text() { return Promise.resolve(new TextDecoder().decode(state.files.get(this.uri)?.bytes ?? new Uint8Array())); }
   write(value) { const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value; state.files.set(this.uri, { bytes: Uint8Array.from(bytes) }); state.created.push(this.uri); }
   create() { if (this.exists) throw new Error('already exists'); state.files.set(this.uri, { bytes: new Uint8Array() }); state.created.push(this.uri); }
-  delete() { state.files.delete(this.uri); }
+  delete() { if (state.failDeleteUri === this.uri) throw new Error('Simulated delete failure.'); state.files.delete(this.uri); }
   open(mode) {
     const row = state.files.get(this.uri);
     if (!row) throw new Error('file missing');
@@ -74,7 +74,7 @@ async function harness(t) {
   t.after(() => rm(temp, { recursive: true, force: true }));
   const state = {
     files: new Map(), directories: new Set([parentUri]), created: [], readRequests: [],
-    pickedDirectory: null, pickerError: null, legacyPickerResult: { granted: false }, legacyPickerError: null, abortOnRead: null, truncateWrite: false,
+    pickedDirectory: null, pickerError: null, legacyPickerResult: { granted: false }, legacyPickerError: null, abortOnRead: null, truncateWrite: false, failDeleteUri: null,
   };
   globalThis.__transfer = state;
   const fakePath = join(temp, 'fake-fs.mjs');
@@ -151,6 +151,135 @@ test('v2 export round trips occupied pads, gaps, visual order and board preferen
   state.pickedDirectory = new fs.Directory(exported.folderUri);
   const picked = await api.pickTransferFolder();
   assert.deepEqual(picked.manifest.boards, boards);
+});
+
+test('SAF display-name resolution finds opaque manifest and audio URIs and preserves them for copy', async (t) => {
+  const { state, fs, load } = await harness(t);
+  const sourceUri = 'file:///private/810c3c00-067b-4c7c-9de7-d1da1d7367e9.m4a';
+  const sourceBytes = audioBytes(4096);
+  state.files.set(sourceUri, { bytes: sourceBytes.slice() });
+  state.pickedDirectory = new fs.Directory(parentUri);
+  const api = await load();
+  const exported = await api.exportClipsToFolder([savedClip(sourceUri)]);
+  const entry = JSON.parse(new TextDecoder().decode(state.files.get(`${exported.folderUri}/manifest.json`).bytes)).clips[0];
+  const manifestBytes = state.files.get(`${exported.folderUri}/manifest.json`).bytes.slice();
+  const treeUri = 'content://downloads/tree/primary%3ADocuments%2FSoundboard-transfer';
+  const manifestUri = 'content://downloads/document/msf:15';
+  const audioUri = 'content://downloads/document/msd:14';
+  state.directories.add(treeUri);
+  state.files.set(manifestUri, { bytes: manifestBytes });
+  state.files.set(audioUri, { bytes: sourceBytes.slice() });
+  state.pickedDirectory = new fs.Directory(treeUri);
+  let resolvedTreeUri;
+
+  const picked = await api.pickTransferFolder(undefined, async (uri) => {
+    resolvedTreeUri = uri;
+    return [
+      { uri: manifestUri, name: 'manifest.json' },
+      { uri: audioUri, name: `${entry.id}.${entry.extension}` },
+    ];
+  });
+
+  assert.equal(resolvedTreeUri, treeUri);
+  assert.equal(picked.manifest.clips[0].id, entry.id);
+  assert.deepEqual([...picked.fileIndex.filesByName], [
+    ['manifest.json', manifestUri],
+    [`${entry.id}.${entry.extension}`, audioUri],
+  ]);
+  const destination = new fs.File('file:///private/opaque-uri-copy.m4a');
+  await api.copyTransferEntry(picked, picked.manifest.clips[0], destination);
+  assert.deepEqual(state.files.get(destination.uri).bytes, sourceBytes);
+});
+
+test('SAF display-name resolution retains duplicate filename rejection', async (t) => {
+  const { state, fs, load } = await harness(t);
+  const api = await load();
+  const treeUri = 'content://downloads/tree/primary%3ADocuments%2Fduplicates';
+  state.directories.add(treeUri);
+  state.pickedDirectory = new fs.Directory(treeUri);
+
+  await assert.rejects(api.pickTransferFolder(undefined, async () => [
+    { uri: 'content://downloads/document/msf:15', name: 'manifest.json' },
+    { uri: 'content://downloads/document/msf:16', name: 'manifest.json' },
+  ]), /duplicate files named manifest.json/);
+});
+
+test('SAF audio staging verifies private copies and cleans them after success, failure, and abort', async (t) => {
+  const { state, fs, load } = await harness(t);
+  const sourceUri = 'file:///private/810c3c00-067b-4c7c-9de7-d1da1d7367e9.m4a';
+  const sourceBytes = audioBytes(4096);
+  state.files.set(sourceUri, { bytes: sourceBytes.slice() });
+  state.pickedDirectory = new fs.Directory(parentUri);
+  const api = await load();
+  const exported = await api.exportClipsToFolder([savedClip(sourceUri)]);
+  const manifestBytes = state.files.get(`${exported.folderUri}/manifest.json`).bytes.slice();
+  const entry = JSON.parse(new TextDecoder().decode(manifestBytes)).clips[0];
+  const treeUri = 'content://downloads/tree/primary%3ADocuments%2Fstaged-transfer';
+  const manifestUri = 'content://downloads/document/msf:25';
+  const audioUri = 'content://downloads/document/msd:24';
+  state.directories.add(treeUri);
+  state.files.set(manifestUri, { bytes: manifestBytes });
+  state.files.set(audioUri, { bytes: sourceBytes.slice() });
+  state.pickedDirectory = new fs.Directory(treeUri);
+  const picked = await api.pickTransferFolder(undefined, async () => [
+    { uri: manifestUri, name: 'manifest.json' },
+    { uri: audioUri, name: `${entry.id}.${entry.extension}` },
+  ]);
+  let stagedIndex = 0;
+  const stage = async (uri, expectedSize) => {
+    assert.equal(uri, audioUri);
+    assert.equal(expectedSize, sourceBytes.length);
+    const stagedUri = `file:///cache/staged-transfer-${++stagedIndex}.m4a`;
+    state.files.set(stagedUri, { bytes: sourceBytes.slice() });
+    return stagedUri;
+  };
+
+  const copied = new fs.File('file:///private/staged-copy.m4a');
+  await api.copyTransferEntry(picked, entry, copied, undefined, stage);
+  assert.deepEqual(state.files.get(copied.uri).bytes, sourceBytes);
+  assert.equal(state.files.has('file:///cache/staged-transfer-1.m4a'), false);
+  assert.deepEqual(state.files.get(audioUri).bytes, sourceBytes);
+
+  const cleanupFailureStage = async () => {
+    const stagedUri = `file:///cache/staged-transfer-${++stagedIndex}.m4a`;
+    state.files.set(stagedUri, { bytes: sourceBytes.slice() });
+    state.failDeleteUri = stagedUri;
+    return stagedUri;
+  };
+  const cleanupFailureCopy = new fs.File('file:///private/staged-cleanup-failure-copy.m4a');
+  await api.copyTransferEntry(picked, entry, cleanupFailureCopy, undefined, cleanupFailureStage);
+  assert.deepEqual(state.files.get(cleanupFailureCopy.uri).bytes, sourceBytes);
+  assert.equal(state.files.has('file:///cache/staged-transfer-2.m4a'), true);
+  state.failDeleteUri = null;
+  state.files.delete('file:///cache/staged-transfer-2.m4a');
+
+  const badStage = async () => {
+    const stagedBytes = sourceBytes.slice();
+    stagedBytes[100] ^= 0xff;
+    const stagedUri = `file:///cache/staged-transfer-${++stagedIndex}.m4a`;
+    state.files.set(stagedUri, { bytes: stagedBytes });
+    state.failDeleteUri = stagedUri;
+    return stagedUri;
+  };
+  const corrupt = new fs.File('file:///private/staged-corrupt-copy.m4a');
+  await assert.rejects(api.copyTransferEntry(picked, entry, corrupt, undefined, badStage), /checksum/);
+  assert.equal(corrupt.exists, false);
+  assert.equal(state.files.has('file:///cache/staged-transfer-3.m4a'), true);
+  state.failDeleteUri = null;
+  state.files.delete('file:///cache/staged-transfer-3.m4a');
+
+  const controller = new AbortController();
+  const abortDuringStage = async () => {
+    const stagedUri = `file:///cache/staged-transfer-${++stagedIndex}.m4a`;
+    state.files.set(stagedUri, { bytes: sourceBytes.slice() });
+    controller.abort();
+    return stagedUri;
+  };
+  const cancelled = new fs.File('file:///private/staged-cancelled-copy.m4a');
+  await assert.rejects(api.copyTransferEntry(picked, entry, cancelled, controller.signal, abortDuringStage), { name: 'AbortError' });
+  assert.equal(cancelled.exists, false);
+  assert.equal(state.files.has('file:///cache/staged-transfer-4.m4a'), false);
+  assert.deepEqual(state.files.get(audioUri).bytes, sourceBytes);
 });
 
 test('legacy assignments become a deterministic single board with visual order and empty defaults', async (t) => {
@@ -297,6 +426,9 @@ test('picked transfer validates manifest and copies compatible media with CRC ve
   await api.copyTransferEntry(picked, entry, destination);
   assert.deepEqual(state.files.get(destination.uri).bytes, bytes);
   assert.deepEqual(state.files.get(originalUri).bytes, bytes);
+  const legacyDestination = new fs.File('file:///private/new-copy-without-index.m4a');
+  await api.copyTransferEntry({ directory: picked.directory, manifest: picked.manifest }, entry, legacyDestination);
+  assert.deepEqual(state.files.get(legacyDestination.uri).bytes, bytes);
   assert.equal(picked.manifest.format, 'soundboard-transfer');
   assert.equal(picked.manifest.version, 1);
 });

@@ -148,7 +148,7 @@ test('stage verifier accepts the isolated Play profile and rejects extractor sou
       },
       plugins: [['expo-audio', { microphonePermission: 'Record local sounds.', recordAudioAndroid: true, enableBackgroundRecording: false, enableBackgroundPlayback: false }], ['react-native-audio-api', { androidPermissions: [], androidForegroundService: false, iosBackgroundMode: false }]],
     } }));
-    write('app-play/app.config.js', "const enabled = process.env.EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED !== 'false';\nmodule.exports = ({ config }) => ({ ...config, plugins: [...(config.plugins ?? []), ...(enabled ? ['./plugins/withDeviceAudioCapture'] : [])] });\n");
+    write('app-play/app.config.js', "const enabled = process.env.EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED !== 'false'; const ids = ['dev.sarunas.soundboard.play.qa.free','dev.sarunas.soundboard.play.qa.paid'];\nmodule.exports = ({ config }) => ({ ...config, name: 'Stimmyz QA', plugins: [...(config.plugins ?? []), ...(enabled ? ['./plugins/withDeviceAudioCapture'] : [])] });\n");
     write('app-play/package.json', JSON.stringify({
       dependencies: { expo: '~57.0.13' },
       expo: { autolinking: {
@@ -157,7 +157,8 @@ test('stage verifier accepts the isolated Play profile and rejects extractor sou
         ios: { exclude: ['soundboard-youtube'] },
       } },
     }));
-    write('app-play/index.ts', "import './App';\n");
+    write('app-play/index.ts', "import { registerRootComponent } from 'expo'; import App from './App'; registerRootComponent(App);\n");
+    write('app-play/src/monetization/playBilling.ts', "const adapter = createBillingAdapter(native); export { adapter };\n");
     write('app-play/App.tsx', 'export default function App() {}\n');
     write('app-play/assets/stimyz/icon.png', 'test-icon');
     write('app-play/assets/stimyz/android-icon-foreground.png', 'test-foreground');
@@ -173,7 +174,8 @@ test('stage verifier accepts the isolated Play profile and rejects extractor sou
     for (const relative of allowedPlayBillingModuleFiles) {
       write(relative, relative.endsWith('.json') ? '{}' : '// Play Billing module test fixture\n');
     }
-    assert.deepEqual(verifyStage(root), { files: 46, sourceFiles: 11 });
+    write('play-stage-inventory.json', JSON.stringify({ profile: 'prod' }));
+    assert.deepEqual(verifyStage(root), { files: 48, sourceFiles: 12 });
 
     write('.yarn/patches/metro-npm-0.84.4-security.patch', 'changed patch');
     assert.throws(() => verifyStage(root), /Reviewed Yarn patch hash changed/);
@@ -229,4 +231,20 @@ test('Play build staging removes product analytics and includes the billing nati
   assert.match(script, /:soundboard-play-billing:testReleaseUnitTest/);
   assert.match(script, /billing-native-tests/);
   assert.match(script, /Billing native unit-test XML reports are missing/);
+});
+
+test('QA modes use distinct app IDs and production excludes the simulator source', () => {
+  const repo = path.resolve(__dirname, '..');
+  const script = fs.readFileSync(path.join(repo, 'scripts', 'build-play-android.ps1'), 'utf8');
+  const config = fs.readFileSync(path.join(repo, 'app-play', 'app.config.js'), 'utf8');
+  const qaAdapter = fs.readFileSync(path.join(repo, 'app-play', 'src', 'monetization', 'qaBuildAdapter.ts'), 'utf8');
+  assert.match(script, /ValidateSet\('free', 'paid', 'prod'\)/);
+  assert.match(script, /qaBuildAdapter\.ts/);
+  assert.match(script, /STIMMYZ_INTERNAL_QA_ADAPTER/);
+  assert.match(config, /dev\.sarunas\.soundboard\.play\.qa\.free/);
+  assert.match(config, /dev\.sarunas\.soundboard\.play\.qa\.paid/);
+  assert.match(config, /Stimmyz QA/);
+  assert.match(qaAdapter, /publishEntitlement\(entitlement\)/);
+  assert.match(qaAdapter, /EXPO_PUBLIC_SOUNDBOARD_PLAY_BUILD_MODE/);
+  assert.doesNotMatch(qaAdapter, /AsyncStorage|SecureStore|SharedPreferences|DataStore/);
 });

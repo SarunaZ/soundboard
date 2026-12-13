@@ -1,4 +1,6 @@
 param(
+  [ValidateSet('free', 'paid', 'prod')]
+  [string] $Mode = 'prod',
   [switch] $StageOnly,
   [switch] $EnableDeviceAudioCapture,
   [switch] $DisableDeviceAudioCapture,
@@ -15,6 +17,7 @@ if ($EnableDeviceAudioCapture -and $DisableDeviceAudioCapture) {
   throw 'Use only one of -EnableDeviceAudioCapture and -DisableDeviceAudioCapture.'
 }
 $deviceAudioCaptureEnabled = -not $DisableDeviceAudioCapture
+$isQaBuild = $Mode -ne 'prod'
 $repo = (& git rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $repo) { throw 'Run this script from inside the soundboard Git worktree.' }
 $repo = [IO.Path]::GetFullPath($repo)
@@ -155,6 +158,7 @@ function Copy-StageTree([string] $relative) {
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing reparse point inside app-play/$relative : $($item.FullName)" }
     if ($item.PSIsContainer) { continue }
     $repoRelative = [IO.Path]::GetRelativePath($repo, $item.FullName).Replace('\', '/')
+    if ($repoRelative -eq 'app-play/src/monetization/qaBuildAdapter.ts' -and -not $isQaBuild) { continue }
     if ($repoRelative -match '(?i)\.test\.(?:mjs|cjs|js|jsx|ts|tsx)$') { continue }
     if ($repoRelative -match $blockedFile) { throw "Forbidden environment or key file in Play source: $repoRelative" }
     $segments = $repoRelative.Split('/')
@@ -203,6 +207,13 @@ $unexpectedBillingFiles = @($actualBillingFiles | Where-Object { $_ -notin $play
 if ($unexpectedBillingFiles.Count -gt 0) { throw "Unallowlisted Play Billing module file found: $($unexpectedBillingFiles[0])" }
 foreach ($file in $playBillingNativeFiles) { Copy-StageFile "app-play/play-native-modules/soundboard-play-billing/$file" }
 
+if ($isQaBuild) {
+  $stagedBillingAdapter = Join-Path $stage 'app-play/src/monetization/playBilling.ts'
+  $qaAdapter = Join-Path $stage 'app-play/src/monetization/qaBuildAdapter.ts'
+  if (-not (Test-Path -LiteralPath $qaAdapter -PathType Leaf)) { throw 'QA entitlement adapter was not staged.' }
+  Copy-Item -LiteralPath $qaAdapter -Destination $stagedBillingAdapter -Force
+}
+
 $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse -Force)
 if ($files.Count -eq 0) { throw 'The Play stage is empty.' }
 foreach ($item in $files) {
@@ -221,7 +232,7 @@ $inventory = foreach ($item in $files | Sort-Object FullName) {
   [pscustomobject]@{ path = $relative; sizeBytes = $item.Length; sha256 = $hash }
 }
 $record = [ordered]@{
-  profile = 'play'
+  profile = $Mode
   stageOnly = [bool]$StageOnly
   deviceAudioCaptureEnabled = [bool]$deviceAudioCaptureEnabled
   stagedAtUtc = [DateTime]::UtcNow.ToString('o')
@@ -255,7 +266,7 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 if ($LASTEXITCODE -ne 0) { throw "Play stage verification failed. Stage preserved at $stage" }
 
 if ($StageOnly) {
-  Write-Host "Verified Play source stage: $stage"
+  Write-Host "Verified Play $Mode source stage: $stage"
   Write-Host "Inventory: $inventoryPath"
   return
 }
@@ -288,31 +299,45 @@ cd android
   test -s /workspace/artifacts/gradle-release-runtime-dependencies.txt
   node /tmp/play-project/scripts/assert-play-gradle-security-versions.cjs /workspace/artifacts/gradle-release-runtime-dependencies.txt
   echo "Release runtime dependency inventory saved before assemble."
-./gradlew :app:assembleRelease :app:bundleRelease :soundboard-play-billing:testReleaseUnitTest --no-daemon "-PreactNativeArchitectures=$SOUNDBOARD_RN_ARCH"
-billing_test_results=/tmp/play-project/app-play/play-native-modules/soundboard-play-billing/android/build/test-results/testReleaseUnitTest
-test -d "$billing_test_results"
-mapfile -t billing_test_reports < <(find "$billing_test_results" -type f -name '*.xml' -print)
-if [ "${#billing_test_reports[@]}" -eq 0 ]; then echo 'Play Billing native unit-test XML reports are missing.' >&2; exit 1; fi
-mkdir -p /workspace/artifacts/billing-native-tests
-cp -a "$billing_test_results" /workspace/artifacts/billing-native-tests/
+if [ "$SOUNDBOARD_PLAY_BUILD_MODE" = prod ]; then
+  ./gradlew :app:assembleRelease :app:bundleRelease :soundboard-play-billing:testReleaseUnitTest --no-daemon "-PreactNativeArchitectures=$SOUNDBOARD_RN_ARCH"
+else
+  ./gradlew :app:assembleRelease --no-daemon "-PreactNativeArchitectures=$SOUNDBOARD_RN_ARCH"
+fi
+if [ "$SOUNDBOARD_PLAY_BUILD_MODE" = prod ]; then
+  billing_test_results=/tmp/play-project/app-play/play-native-modules/soundboard-play-billing/android/build/test-results/testReleaseUnitTest
+  test -d "$billing_test_results"
+  mapfile -t billing_test_reports < <(find "$billing_test_results" -type f -name '*.xml' -print)
+  if [ "${#billing_test_reports[@]}" -eq 0 ]; then echo 'Play Billing native unit-test XML reports are missing.' >&2; exit 1; fi
+  mkdir -p /workspace/artifacts/billing-native-tests
+  cp -a "$billing_test_results" /workspace/artifacts/billing-native-tests/
+fi
 apk="/tmp/play-project/app-play/android/app/build/outputs/apk/release/app-release-unsigned.apk"
-aab="/tmp/play-project/app-play/android/app/build/outputs/bundle/release/app-release.aab"
 test -s "$apk"
-test -s "$aab"
-expected_application_id="$(node -e "const a=require('/tmp/play-project/app-play/app.json').expo; if(a.android.package!=='dev.sarunas.soundboard.play') process.exit(2); process.stdout.write(a.android.package)")"
+if [ "$SOUNDBOARD_PLAY_BUILD_MODE" = prod ]; then
+  aab="/tmp/play-project/app-play/android/app/build/outputs/bundle/release/app-release.aab"
+  test -s "$aab"
+fi
+expected_application_id="$(cd /tmp/play-project/app-play && ../node_modules/.bin/expo config --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const c=JSON.parse(s);process.stdout.write(c.android.package)})")"
 expected_version_name="$(node -e "const a=require('/tmp/play-project/app-play/app.json').expo; process.stdout.write(a.version)")"
 expected_version_code="$(node -e "const a=require('/tmp/play-project/app-play/app.json').expo; if(!Number.isInteger(a.android.versionCode)||a.android.versionCode<1) process.exit(2); process.stdout.write(String(a.android.versionCode))")"
 expected_min_sdk="$(node -e "process.stdout.write(String(require('/tmp/play-project/app-play/app.json').expo.android.minSdkVersion))")"
 expected_target_sdk="$(node -e "process.stdout.write(String(require('/tmp/play-project/app-play/app.json').expo.android.targetSdkVersion))")"
 capture_enabled="$EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED"
+mode="$SOUNDBOARD_PLAY_BUILD_MODE"
+if [ "$mode" = prod ] && [ "$expected_application_id" != 'dev.sarunas.soundboard.play' ]; then echo 'Production package ID mismatch.' >&2; exit 1; fi
+if [ "$mode" = free ] && [ "$expected_application_id" != 'dev.sarunas.soundboard.play.qa.free' ]; then echo 'Free QA package ID mismatch.' >&2; exit 1; fi
+if [ "$mode" = paid ] && [ "$expected_application_id" != 'dev.sarunas.soundboard.play.qa.paid' ]; then echo 'Paid QA package ID mismatch.' >&2; exit 1; fi
 mkdir -p /workspace/artifacts
-if [ "$capture_enabled" = true ]; then
+if [ "$mode" != prod ]; then
+  apk_filename="soundboard-play-qa-$mode-unsigned.apk"
+elif [ "$capture_enabled" = true ]; then
   apk_filename='soundboard-play-testing-capture-unsigned.apk'
 else
   apk_filename='soundboard-play-testing-unsigned.apk'
 fi
 cp "$apk" "/workspace/artifacts/$apk_filename.unverified"
-cp "$aab" /workspace/artifacts/soundboard-play-unsigned.aab.unverified
+if [ "$mode" = prod ]; then cp "$aab" /workspace/artifacts/soundboard-play-unsigned.aab.unverified; fi
 badging="$(/opt/android-sdk/build-tools/36.0.0/aapt dump badging "$apk")"
 printf '%s\n' "$badging" > /workspace/artifacts/apk-badging.txt
 printf '%s\n' "$badging" | grep -F "package: name='$expected_application_id' versionCode='$expected_version_code' versionName='$expected_version_name'"
@@ -380,7 +405,9 @@ for tag in ('activity', 'service', 'receiver', 'provider'):
     assert component.get(android + 'exported') in ('true', 'false'), f'{tag} {component.get(android + "name")} must declare android:exported'
 PY
 if [ "$?" -ne 0 ]; then echo 'Play merged manifest validation failed.' >&2; exit 1; fi
-for artifact in "$apk" "$aab"; do
+artifacts=("$apk")
+if [ "$mode" = prod ]; then artifacts+=("$aab"); fi
+for artifact in "${artifacts[@]}"; do
   audit="$(mktemp -d /tmp/play-artifact-audit.XXXXXX)"
   paths="$audit/archive-paths.txt"
   unzip -Z -1 "$artifact" > "$paths"
@@ -415,6 +442,23 @@ for artifact in "$apk" "$aab"; do
   if grep -RaiIlE 'soundboard-youtube|SoundboardYoutube|soundboard[/.$]youtube|yt-dlp|youtube-dl|YoutubeExtractor|NativeYoutube|youtube\.com|youtu\.be|com[./]yausername|libpython|quickjs|youtubedl' "$audit" > "$matches"; then
     echo "Forbidden extractor marker is present in $artifact" >&2
     exit 1
+  fi
+  qa_markers="$audit/qa-payload-matches.txt"
+  if [ "$mode" = prod ]; then
+    if grep -RaiEl 'STIMMYZ_INTERNAL_QA_ADAPTER|qaBuildAdapter|dev\.sarunas\.soundboard\.play\.qa\.(free|paid)|Stimmyz QA (Free|Paid)' "$audit" > "$qa_markers"; then qa_scan_status=0; else qa_scan_status=$?; fi
+    if [ "$qa_scan_status" -eq 0 ]; then
+      echo "Internal QA entitlement marker is present in production artifact $artifact" >&2
+      cat "$qa_markers" >&2
+      exit 1
+    elif [ "$qa_scan_status" -ne 1 ]; then
+      echo "QA marker scan failed closed for production artifact $artifact (grep status $qa_scan_status)." >&2
+      exit 1
+    fi
+  else
+    bundle="$audit/assets/index.android.bundle"
+    test -s "$bundle" || { echo "Final APK bundle missing for QA marker check: $bundle" >&2; exit 1; }
+    if grep -aF 'STIMMYZ_INTERNAL_QA_ADAPTER' "$bundle" > "$qa_markers"; then qa_scan_status=0; else qa_scan_status=$?; fi
+    if [ "$qa_scan_status" -ne 0 ]; then echo "QA adapter marker missing from final APK bundle $artifact (grep status $qa_scan_status)." >&2; exit 1; fi
   fi
   analytics_markers="$audit/product-analytics-payload-matches.txt"
   if grep -RaiIlE 'io[./]posthog|com[./]posthog|posthog[-.]android|posthog[-.]react.native|app\.posthog\.com|(us|eu)\.i\.posthog\.com' "$audit" > "$analytics_markers"; then
@@ -462,19 +506,31 @@ cp "$mapping_file" /workspace/artifacts/mapping.txt
 if /opt/android-sdk/build-tools/36.0.0/apksigner verify "$apk" >/dev/null 2>&1; then echo 'Play testing APK must be unsigned.' >&2; exit 1; fi
 /opt/android-sdk/build-tools/36.0.0/zipalign -c -P 16 -v 4 "$apk" > /workspace/artifacts/zipalign-report.txt
 mv "/workspace/artifacts/$apk_filename.unverified" "/workspace/artifacts/$apk_filename"
-mv /workspace/artifacts/soundboard-play-unsigned.aab.unverified /workspace/artifacts/soundboard-play-unsigned.aab
-sha256sum "/workspace/artifacts/$apk_filename" /workspace/artifacts/soundboard-play-unsigned.aab > /workspace/artifacts/SHA256SUMS
+if [ "$mode" = prod ]; then mv /workspace/artifacts/soundboard-play-unsigned.aab.unverified /workspace/artifacts/soundboard-play-unsigned.aab; fi
+if [ "$mode" = prod ]; then sha256sum "/workspace/artifacts/$apk_filename" /workspace/artifacts/soundboard-play-unsigned.aab > /workspace/artifacts/SHA256SUMS; else sha256sum "/workspace/artifacts/$apk_filename" > /workspace/artifacts/SHA256SUMS; fi
 stat -c 'sizeBytes=%s' "/workspace/artifacts/$apk_filename" > /workspace/artifacts/release-info.txt
-printf 'applicationId=%s\nversionName=%s\nversionCode=%s\nminSdk=%s\ntargetSdk=%s\narchitectures=%s\nminifyEnabled=true\nshrinkResources=true\nmappingFile=mapping.txt\nsigned=false\nallowBackup=false\nusesCleartextTraffic=false\nrecordAudioPermission=true\nprojectionCaptureEnabled=%s\nsourceCommit=%s\nworkingTreeDirty=%s\nbuildImageId=%s\nnodeVersion=%s\nyarnVersion=%s\n' "$expected_application_id" "$manifest_version_name" "$manifest_version_code" "$expected_min_sdk" "$expected_target_sdk" "$SOUNDBOARD_RN_ARCH" "$capture_enabled" "$SOUNDBOARD_SOURCE_COMMIT" "$SOUNDBOARD_SOURCE_DIRTY" "$SOUNDBOARD_BUILD_IMAGE_ID" "$(node --version)" "$(yarn --version)" >> /workspace/artifacts/release-info.txt
-printf 'sourceStageVerified=true\nextractorSourceOrBinaryMarkers=absent\nproductAnalyticsSdkAndIngestionMarkers=absent\nplayBillingPermission=true\nplayBillingClientVersion=9.1.0\nbillingNativeUnitTests=passed\nnativeModuleAutolinking=device-audio+play-billing\ndeviceAudioModuleRegistered=true\nplayBillingModuleRegistered=true\nnativeModuleRegistrationArtifact=ExpoModulesPackageList.kt\n' >> /workspace/artifacts/release-info.txt
-sha256sum /workspace/artifacts/apk-badging.txt /workspace/artifacts/permissions.txt /workspace/artifacts/merged-AndroidManifest.xml /workspace/artifacts/apk-elf-page-alignment.txt /workspace/artifacts/aab-elf-page-alignment.txt /workspace/artifacts/zipalign-report.txt /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-sha256.txt /workspace/artifacts/ExpoModulesPackageList.kt /workspace/artifacts/release-info.txt /workspace/artifacts/mapping.txt /workspace/artifacts/gradle-release-runtime-dependencies.txt /workspace/artifacts/packaged-native-ffmpeg-sha256.txt >> /workspace/artifacts/SHA256SUMS
+qa_label='none'
+if [ "$mode" = free ]; then qa_label='Internal QA Free'; elif [ "$mode" = paid ]; then qa_label='Internal QA Pro'; fi
+printf 'profile=%s\napplicationId=%s\nversionName=%s\nversionCode=%s\nminSdk=%s\ntargetSdk=%s\narchitectures=%s\nminifyEnabled=true\nshrinkResources=true\nmappingFile=mapping.txt\nsigned=false\nallowBackup=false\nusesCleartextTraffic=false\nrecordAudioPermission=true\nprojectionCaptureEnabled=%s\nentitlementSource=%s\nsourceCommit=%s\nworkingTreeDirty=%s\nbuildImageId=%s\nnodeVersion=%s\nyarnVersion=%s\n' "$mode" "$expected_application_id" "$manifest_version_name" "$expected_version_code" "$expected_min_sdk" "$expected_target_sdk" "$SOUNDBOARD_RN_ARCH" "$capture_enabled" "$qa_label" "$SOUNDBOARD_SOURCE_COMMIT" "$SOUNDBOARD_SOURCE_DIRTY" "$SOUNDBOARD_BUILD_IMAGE_ID" "$(node --version)" "$(yarn --version)" >> /workspace/artifacts/release-info.txt
+printf 'sourceStageVerified=true\nextractorSourceOrBinaryMarkers=absent\nproductAnalyticsSdkAndIngestionMarkers=absent\nplayBillingPermission=true\nplayBillingClientVersion=9.1.0\n' >> /workspace/artifacts/release-info.txt
+if [ "$mode" = prod ]; then printf 'billingNativeUnitTests=passed\n'; else printf 'billingNativeUnitTests=not-run-qa-only\n'; fi >> /workspace/artifacts/release-info.txt
+printf 'nativeModuleAutolinking=device-audio+play-billing\ndeviceAudioModuleRegistered=true\nplayBillingModuleRegistered=true\nnativeModuleRegistrationArtifact=ExpoModulesPackageList.kt\n' >> /workspace/artifacts/release-info.txt
+if [ "$mode" = prod ]; then
+  printf 'qaArtifactScan=passed:APK,AAB\n' >> /workspace/artifacts/release-info.txt
+  sha256sum /workspace/artifacts/apk-badging.txt /workspace/artifacts/permissions.txt /workspace/artifacts/merged-AndroidManifest.xml /workspace/artifacts/apk-elf-page-alignment.txt /workspace/artifacts/aab-elf-page-alignment.txt /workspace/artifacts/zipalign-report.txt /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-sha256.txt /workspace/artifacts/ExpoModulesPackageList.kt /workspace/artifacts/release-info.txt /workspace/artifacts/mapping.txt /workspace/artifacts/gradle-release-runtime-dependencies.txt /workspace/artifacts/packaged-native-ffmpeg-sha256.txt >> /workspace/artifacts/SHA256SUMS
+else
+  printf 'qaArtifactScan=passed:APK\n' >> /workspace/artifacts/release-info.txt
+  sha256sum /workspace/artifacts/apk-badging.txt /workspace/artifacts/permissions.txt /workspace/artifacts/merged-AndroidManifest.xml /workspace/artifacts/apk-elf-page-alignment.txt /workspace/artifacts/zipalign-report.txt /workspace/artifacts/native-autolinking-files.txt /workspace/artifacts/native-autolinking-sha256.txt /workspace/artifacts/ExpoModulesPackageList.kt /workspace/artifacts/release-info.txt /workspace/artifacts/mapping.txt /workspace/artifacts/gradle-release-runtime-dependencies.txt /workspace/artifacts/packaged-native-ffmpeg-sha256.txt >> /workspace/artifacts/SHA256SUMS
+fi
 find /workspace/artifacts/native-ffmpeg -type f -print0 | sort -z | xargs -0 sha256sum >> /workspace/artifacts/SHA256SUMS
-find /workspace/artifacts/billing-native-tests -type f -name '*.xml' -print0 | sort -z | xargs -0 sha256sum >> /workspace/artifacts/SHA256SUMS
+if [ "$mode" = prod ]; then find /workspace/artifacts/billing-native-tests -type f -name '*.xml' -print0 | sort -z | xargs -0 sha256sum >> /workspace/artifacts/SHA256SUMS; fi
 '@
 $containerBuild = [regex]::Replace($containerBuild, "`r`n?", "`n")
 $dockerArgs = @(
   'run', '--rm',
   '-e', 'EXPO_NO_DOTENV=1',
+  '-e', "SOUNDBOARD_PLAY_BUILD_MODE=$Mode",
+  '-e', "EXPO_PUBLIC_SOUNDBOARD_PLAY_BUILD_MODE=$Mode",
   '-e', ('EXPO_PUBLIC_DEVICE_AUDIO_CAPTURE_ENABLED=' + ($(if ($deviceAudioCaptureEnabled) { 'true' } else { 'false' }))),
   '-e', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
   '-e', "SOUNDBOARD_BUILD_IMAGE_ID=$buildImageId",
@@ -494,6 +550,11 @@ $dockerArgs += @('soundboard-android:local', 'bash', '-lc', $containerBuild)
 if ($LASTEXITCODE -ne 0) { throw "Play build or artifact checks failed. Staged sources are preserved at $stage" }
 
 $apkFilename = if ($deviceAudioCaptureEnabled) { 'soundboard-play-testing-capture-unsigned.apk' } else { 'soundboard-play-testing-unsigned.apk' }
-Write-Host "Unsigned Play testing APK: $(Join-Path $artifactDirectory $apkFilename)"
-Write-Host "Unsigned Play AAB: $(Join-Path $artifactDirectory 'soundboard-play-unsigned.aab')"
+if ($Mode -eq 'prod') {
+  $apkFilename = if ($deviceAudioCaptureEnabled) { 'soundboard-play-testing-capture-unsigned.apk' } else { 'soundboard-play-testing-unsigned.apk' }
+} else {
+  $apkFilename = "soundboard-play-qa-$Mode-unsigned.apk"
+}
+Write-Host "Unsigned Play $Mode APK: $(Join-Path $artifactDirectory $apkFilename)"
+if ($Mode -eq 'prod') { Write-Host "Unsigned Play AAB: $(Join-Path $artifactDirectory 'soundboard-play-unsigned.aab')" }
 Write-Host "Build record: $(Join-Path $artifactDirectory 'release-info.txt')"
