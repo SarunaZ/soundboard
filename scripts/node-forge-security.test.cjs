@@ -82,7 +82,7 @@ const pssScheme = forge.pss.create({
 });
 
 test('the upstream fixed node-forge release is installed', () => {
-  assert.equal(forgePackage.version, '1.4.1');
+  assert.equal(forgePackage.version, '1.4.5');
 });
 
 test('PKCS#1 v1.5 rejects unconsumed DigestAlgorithm elements', () => {

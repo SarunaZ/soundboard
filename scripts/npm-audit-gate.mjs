@@ -6,9 +6,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const nodeForgeResolution = 'npm:1.4.1';
+const nodeForgeResolution = 'npm:1.4.5';
 const nodeForgeResolutionKey = 'node-forge@npm:^1.3.3';
-const upstreamForgeRsaSha256 = '6632e195295ce76f6bb9131ee770dcd6cc1ee4ffac7906302208b00faf95a87f';
+const upstreamForgeRsaSha256 = '8e16bfec1e90ebdf93faeb9c043fcd8667a27e97bd20c897f005f2ae0336b52b';
 const deepmergeResolution = 'patch:deepmerge@npm%3A4.3.1#./.yarn/patches/deepmerge-npm-4.3.1-security.patch';
 const deepmergeResolutionKey = 'deepmerge@npm:^4.3.1';
 const deepmergePatchPath = '.yarn/patches/deepmerge-npm-4.3.1-security.patch';
@@ -87,14 +87,14 @@ export function validateAuditCommandResult(status, records) {
 
 export function validateNodeForgeEvidence(evidence) {
   if (!evidence || evidence.resolution !== nodeForgeResolution || evidence.lockfileHasUpstreamLocator !== true) {
-    throw new Error('node-forge is not pinned to the exact reviewed upstream 1.4.1 locator.');
+    throw new Error('node-forge is not pinned to the exact reviewed upstream 1.4.5 locator.');
   }
   if (evidence.instances?.length !== 1) {
     throw new Error(`Expected exactly one installed node-forge instance; found ${evidence.instances?.length ?? 0}.`);
   }
   for (const instance of evidence.instances) {
-    if (instance.version !== '1.4.1' || instance.rsaSha256 !== upstreamForgeRsaSha256) {
-      throw new Error(`Installed node-forge is not the reviewed upstream 1.4.1 instance: ${instance.path ?? 'unknown path'}.`);
+    if (instance.version !== '1.4.5' || instance.rsaSha256 !== upstreamForgeRsaSha256) {
+      throw new Error(`Installed node-forge is not the reviewed upstream 1.4.5 instance: ${instance.path ?? 'unknown path'}.`);
     }
   }
 }
@@ -207,7 +207,7 @@ export function collectNodeForgeEvidence(projectRoot = root) {
   const lockfile = fs.readFileSync(path.join(projectRoot, 'yarn.lock'), 'utf8');
   return {
     resolution: packageJson.resolutions?.[nodeForgeResolutionKey],
-    lockfileHasUpstreamLocator: /"node-forge@npm:1\.4\.1":\s+version: 1\.4\.1\s+resolution: "node-forge@npm:1\.4\.1"/.test(lockfile),
+    lockfileHasUpstreamLocator: /"node-forge@npm:1\.4\.5":\s+version: 1\.4\.5\s+resolution: "node-forge@npm:1\.4\.5"/.test(lockfile),
     instances: collectNodeForgeInstances(projectRoot),
   };
 }

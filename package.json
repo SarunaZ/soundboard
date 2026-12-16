@@ -19,7 +19,7 @@
     "js-yaml@npm:^4.1.0": "npm:4.3.2",
     "metro@npm:0.84.4": "patch:metro@npm%3A0.84.4#./.yarn/patches/metro-npm-0.84.4-security.patch",
     "metro@npm:^0.84.3": "patch:metro@npm%3A0.84.4#./.yarn/patches/metro-npm-0.84.4-security.patch",
-    "node-forge@npm:^1.3.3": "npm:1.4.1",
+    "node-forge@npm:^1.3.3": "npm:1.4.5",
     "deepmerge@npm:^4.3.1": "patch:deepmerge@npm%3A4.3.1#./.yarn/patches/deepmerge-npm-4.3.1-security.patch",
     "proxy-addr@npm:^2.0.7": "npm:2.0.8",
     "qs@npm:^6.14.0": "npm:6.16.1",
@@ -31,8 +31,9 @@
     "undici@npm:^8.4.1": "npm:8.12.2",
     "uuid@npm:^7.0.3": "npm:11.1.1",
     "zod@npm:^3.25.76": "npm:4.6.6",
-    "glob@npm:^13.0.0": "npm:14.0.2",
-    "minimatch@npm:^10.2.2": "npm:11.0.1"
+    "glob@npm:^13.0.0": "npm:14.0.9",
+    "ws@npm:8.21.0": "npm:8.23.2",
+    "minimatch@npm:^10.2.2": "npm:11.0.13"
   },
   "engines": {
     "node": ">=24"

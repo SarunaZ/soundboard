@@ -10,12 +10,12 @@ const {
 } = require('./npm-audit-gate.mjs');
 
 const evidence = () => ({
-  resolution: 'npm:1.4.1',
+  resolution: 'npm:1.4.5',
   lockfileHasUpstreamLocator: true,
   instances: [{
     path: '/repo/node_modules/node-forge',
-    version: '1.4.1',
-    rsaSha256: '6632e195295ce76f6bb9131ee770dcd6cc1ee4ffac7906302208b00faf95a87f',
+    version: '1.4.5',
+    rsaSha256: '8e16bfec1e90ebdf93faeb9c043fcd8667a27e97bd20c897f005f2ae0336b52b',
   }],
 });
 
@@ -80,7 +80,7 @@ test('audit command status must agree with returned machine-readable findings', 
   assert.throws(() => validateAuditCommandResult(null, []), /failed with exit code unknown/);
 });
 
-test('upstream node-forge 1.4.1 is accepted and its formerly mitigated advisory is rejected', () => {
+test('upstream node-forge 1.4.5 is accepted and the formerly mitigated advisory is rejected', () => {
   assert.throws(() => evaluateAuditRecords([forgeFinding()], completeEvidence()), /unapproved vulnerabilities/);
   assert.deepEqual(evaluateAuditRecords([], completeEvidence()), { localMitigations: 0 });
 });
@@ -114,7 +114,7 @@ test('unknown advisories and mismatched IDs or dependents fail', () => {
 
 test('unexpected upstream node-forge version, source, or duplicate copies fail', () => {
   const wrongVersion = evidence();
-  wrongVersion.instances[0].version = '1.4.0';
+  wrongVersion.instances[0].version = '1.4.1';
   assert.throws(() => validateNodeForgeEvidence(wrongVersion), /not the reviewed upstream/);
   const changedSource = evidence();
   changedSource.instances[0].rsaSha256 = '0'.repeat(64);
@@ -124,7 +124,7 @@ test('unexpected upstream node-forge version, source, or duplicate copies fail',
   assert.throws(() => validateNodeForgeEvidence(duplicate), /exactly one installed/);
 });
 
-test('lockfile and exact root resolution must reference upstream node-forge 1.4.1', () => {
+test('lockfile and exact root resolution must reference upstream node-forge 1.4.5', () => {
   const wrongResolution = evidence();
   wrongResolution.resolution = 'patch:node-forge@npm%3A1.4.0#old.patch';
   assert.throws(() => validateNodeForgeEvidence(wrongResolution), /exact reviewed upstream/);
