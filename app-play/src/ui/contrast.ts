@@ -4,6 +4,17 @@ function luminance(hex: string): number {
   return 0.2126 * red! + 0.7152 * green! + 0.0722 * blue!;
 }
 
+/** Blend two six digit hex colors while retaining the existing UI blend rounding. */
+export function mixHex(foreground: string, background: string, foregroundWeight: number): string {
+  const front = foreground.match(/^#([\da-f]{6})$/i)?.[1];
+  const back = background.match(/^#([\da-f]{6})$/i)?.[1];
+  if (!front || !back) return background;
+  return `#${[0, 2, 4].map((offset) => Math.round(
+    parseInt(back.slice(offset, offset + 2), 16) * (1 - foregroundWeight)
+      + parseInt(front.slice(offset, offset + 2), 16) * foregroundWeight,
+  ).toString(16).padStart(2, '0')).join('')}`;
+}
+
 export function contrastRatio(foreground: string, background: string): number {
   const [lighter, darker] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
   return (lighter! + 0.05) / (darker! + 0.05);

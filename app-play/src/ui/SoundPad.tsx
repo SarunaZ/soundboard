@@ -66,6 +66,7 @@ export function SoundPad({ clip, label, theme, color, foreground = contrastForeg
   const isPastel = (clip?.colorIndex ?? -1) >= 15;
   const useDarkLabel = isPastel || clip?.colorIndex === 3 || clip?.colorIndex === 4;
   const icon = iconChoices.find((item) => item.id === clip?.icon)?.glyph ?? (clip ? '♫' : '＋');
+  const displayLabel = label.replace(/([a-z0-9])([A-Z])/g, '$1\u200B$2');
 
   return <View style={[styles.root, style]}>
     {clip && showGradient ? <PadGradient colors={gradientStops} style={StyleSheet.absoluteFill} /> : null}
@@ -75,7 +76,7 @@ export function SoundPad({ clip, label, theme, color, foreground = contrastForeg
       ? <Image source={{ uri: artworkUri }} onError={() => onArtworkError?.(artworkUri)} resizeMode="contain" style={styles.artwork} />
       : <View style={styles.iconArea}><Text allowFontScaling={false} style={[styles.icon, { color: clip ? foreground : theme.muted }]}>{icon}</Text></View>}
     <View style={styles.footer}>
-      <Text numberOfLines={2} ellipsizeMode="tail" style={[styles.label, { color: clip ? showGradient ? useDarkLabel ? '#29233B' : '#FFFFFF' : foreground : theme.muted, fontSize: windowWidth <= 365 ? 10 : 12, textShadowColor: clip && showGradient ? useDarkLabel ? '#FFFFFF50' : '#00000033' : 'transparent' }]}>{label}</Text>
+      <Text accessibilityLabel={label} numberOfLines={2} ellipsizeMode="tail" style={[styles.label, { color: clip ? showGradient ? useDarkLabel ? '#29233B' : '#FFFFFF' : foreground : theme.muted, fontSize: windowWidth <= 365 ? 10 : 12, textShadowColor: clip && showGradient ? useDarkLabel ? '#FFFFFF50' : '#00000033' : 'transparent', textShadowOffset: clip && showGradient ? { width: 0, height: 1 } : { width: 0, height: 0 }, textShadowRadius: clip && showGradient ? 2 : 0 }]}>{displayLabel}</Text>
       {clip && progress !== null ? <View accessibilityLabel={`Playback progress ${Math.round(Math.max(0, Math.min(1, progress)) * 100)} percent`} style={[styles.progressTrack, { backgroundColor: `${foreground}44` }]}>
         <View style={[styles.progressFill, { width: `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`, backgroundColor: foreground }]} />
       </View> : null}

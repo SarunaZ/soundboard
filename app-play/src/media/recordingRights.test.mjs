@@ -38,6 +38,15 @@ test('accepted acknowledgment persists across coordinator instances and authoriz
   assert.deepEqual(await afterRestart.request('device-audio'), { type: 'start', action: 'device-audio' });
 });
 
+test('existing local acknowledgment remains valid when its label is cleaned up', async () => {
+  const storage = memoryStorage({ version: 'qa-draft-2026-11-04', acknowledged: true });
+  assert.equal(hasRecordingRightsAcknowledgment(storage.value, 'published-terms-v1'), false);
+  const gate = new RecordingCommandGate(new RecordingRightsCoordinator(storage));
+  assert.deepEqual(await gate.request('record'), { type: 'start', action: 'record' });
+  await new RecordingRightsCoordinator(storage).accept();
+  assert.deepEqual(storage.value, { version: RECORDING_RIGHTS_VERSION, acknowledged: true });
+});
+
 test('changing the required terms version prompts again', async () => {
   const storage = memoryStorage({ version: RECORDING_RIGHTS_VERSION, acknowledged: true });
   const oldPolicy = new RecordingRightsCoordinator(storage, RECORDING_RIGHTS_VERSION);

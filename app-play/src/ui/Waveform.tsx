@@ -53,8 +53,16 @@ export function Waveform({ peaks, durationMs, startMs, endMs, previewPositionMs,
   return <View>
     <View onLayout={(event) => setWidth(Math.max(1, event.nativeEvent.layout.width))} {...pan.panHandlers}
       style={[styles.track, { backgroundColor: theme.raised }]} accessible accessibilityRole="adjustable"
-      accessibilityLabel="Audio trim range. Drag the nearest start or end handle."
-      accessibilityValue={{ min: 0, max: durationMs, now: startMs }}>
+      accessibilityLabel="Audio trim range. Use increment and decrement to adjust the end; use the named actions to adjust the start."
+      accessibilityValue={{ min: 0, max: durationMs, now: endMs, text: `Start ${formatTime(startMs)}, end ${formatTime(endMs)}, selected ${formatTime(endMs - startMs)}` }}
+      accessibilityActions={[{ name: 'increment', label: 'Move trim end later' }, { name: 'decrement', label: 'Move trim end earlier' }, { name: 'startEarlier', label: 'Move trim start earlier' }, { name: 'startLater', label: 'Move trim start later' }]}
+      onAccessibilityAction={(event) => {
+        const action = event.nativeEvent.actionName;
+        if (action === 'increment') onChange(startMs, clampEnd(endMs + 100, startMs, durationMs));
+        else if (action === 'decrement') onChange(startMs, clampEnd(endMs - 100, startMs, durationMs));
+        else if (action === 'startEarlier') onChange(clampStart(startMs - 100, endMs, durationMs), endMs);
+        else if (action === 'startLater') onChange(clampStart(startMs + 100, endMs, durationMs), endMs);
+      }}>
       <View pointerEvents="none" style={[styles.selection, { left: startX, width: Math.max(0, endX - startX), backgroundColor: theme.primary }]} />
       <View pointerEvents="none" style={styles.bars}>{bars.map((peak, index) => {
         const ratio = (index + 0.5) / bars.length;

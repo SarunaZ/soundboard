@@ -12,6 +12,10 @@ const fakeLocalAudio = `
 const state = globalThis.__deviceAudio;
 export async function openLocalAudioFile(file, signal, title, metadata) {
   state.openCalls.push({ uri: file.uri, title, metadata });
+  if (state.openFailures > 0) {
+    state.openFailures -= 1;
+    throw new Error(state.openFailureMessage ?? 'staging failed once');
+  }
   if (state.openGate) await new Promise((resolve, reject) => {
     state.openGate.then(resolve);
     signal?.addEventListener('abort', () => { const error = new Error('cancelled'); error.name = 'AbortError'; reject(error); }, { once: true });
@@ -82,6 +86,40 @@ test('explicit false diagnostic build flag disables device audio when the native
   assert.equal(isDeviceAudioCaptureSupported(), false);
 });
 
+test('a process-recovered ready result is exposed and can be staged without starting capture', async (t) => {
+  const h = await harness(t);
+  const recovered = { sessionId: 'old-session', state: 'ready', elapsedMs: 400, error: null, result: { uri: 'file:///cache/native.wav', durationMs: 400, sampleRate: 44100, channels: 1, frames: 17640, peak: 0.5, rms: 0.2, quiet: false } };
+  h.state.module.getStatus = async () => recovered;
+  const { getRecoverableDeviceAudioCapture, resumeDeviceAudioCaptureController } = await h.load();
+  const status = await getRecoverableDeviceAudioCapture();
+  assert.deepEqual(status, recovered);
+  const controller = resumeDeviceAudioCaptureController(status);
+  const staged = await controller.consumeReady();
+  assert.equal(staged.source.title, 'Device audio recording');
+  assert.deepEqual(h.state.startCalls, [], 'recovery does not request new capture permission');
+  assert.deepEqual(h.state.releaseCalls, ['old-session']);
+});
+
+test('audio detection stays true through stale progress and resets for a fresh session', async (t) => {
+  const h = await harness(t);
+  const { createDeviceAudioCaptureController } = await h.load();
+  const controller = createDeviceAudioCaptureController();
+  const firstSession = await controller.start();
+  assert.equal(controller.getStatus().audioDetected, false);
+
+  h.state.statuses = [{ state: 'recording', elapsedMs: 120, audioDetected: true, error: null }];
+  assert.equal((await controller.refresh()).audioDetected, true);
+  h.state.statuses = [{ state: 'recording', elapsedMs: 80, audioDetected: false, error: null }];
+  assert.equal((await controller.refresh()).audioDetected, true, 'stale false progress cannot clear detected audio');
+
+  await controller.cancel();
+  assert.equal(controller.getStatus().state, 'cancelled');
+  assert.equal(controller.getStatus().audioDetected, true);
+  const secondSession = await controller.start();
+  assert.notEqual(secondSession.sessionId, firstSession.sessionId);
+  assert.equal(controller.getStatus().audioDetected, false, 'a new capture starts with a fresh detection flag');
+});
+
 test('notification completion is consumed once and native WAV is released after staging', async (t) => {
   const h = await harness(t);
   const { createDeviceAudioCaptureController } = await h.load();
@@ -117,6 +155,58 @@ test('Stop polls a finalizing native result before staging it', async (t) => {
   assert.equal(adopted.source.id, 'staged-source');
   assert.equal(h.state.stopCalls.length, 1);
   assert.equal(h.state.releaseCalls.length, 1);
+});
+
+test('Stop keeps a ready native result after one staging failure and allows a successful retry', async (t) => {
+  const nativeResult = { uri: 'file:///cache/native.wav', durationMs: 400, sampleRate: 44100, channels: 1, frames: 17640, peak: 0.5, rms: 0.2, quiet: false };
+  const h = await harness(t, {
+    openFailures: 1,
+    openFailureMessage: 'temporary local staging failure',
+    stopStatus: { state: 'ready', elapsedMs: 400, error: null, result: nativeResult },
+  });
+  const { createDeviceAudioCaptureController } = await h.load();
+  const controller = createDeviceAudioCaptureController();
+  const started = await controller.start();
+
+  await assert.rejects(controller.stop(), /temporary local staging failure/);
+  assert.equal(controller.getStatus().state, 'ready');
+  assert.strictEqual(controller.getStatus().result, nativeResult, 'failed staging retains the original native result for retry');
+  assert.deepEqual(h.state.releaseCalls, []);
+  assert.deepEqual(h.state.cancelCalls, []);
+
+  const adopted = await controller.consumeReady();
+  assert.equal(adopted.source.id, 'staged-source');
+  assert.strictEqual(controller.getStatus().result, nativeResult);
+  assert.deepEqual(h.state.releaseCalls, [started.sessionId]);
+  assert.equal(h.state.openCalls.length, 2);
+  assert.equal(h.state.sources.length, 1);
+  const retryAgain = await controller.consumeReady();
+  assert.strictEqual(retryAgain.source, adopted.source);
+  assert.equal(h.state.openCalls.length, 2, 'successful staging is consumed only once');
+  assert.deepEqual(h.state.releaseCalls, [started.sessionId], 'native audio is released only once');
+});
+
+test('failed native Stop without usable audio propagates its failure and cancel releases without staging', async (t) => {
+  const h = await harness(t, {
+    stopStatus: { state: 'failed', elapsedMs: 400, error: 'Native capture could not produce playable audio.' },
+  });
+  const { createDeviceAudioCaptureController } = await h.load();
+  const controller = createDeviceAudioCaptureController();
+  const started = await controller.start();
+
+  await assert.rejects(controller.stop(), /Native capture could not produce playable audio\./);
+  assert.deepEqual(h.state.openCalls, [], 'failed native audio must not be staged or adopted');
+  assert.deepEqual(h.state.sources, []);
+  assert.equal(controller.getStatus().state, 'failed');
+  assert.equal(controller.getStatus().result, undefined);
+  assert.deepEqual(h.state.releaseCalls, []);
+
+  await controller.cancel();
+  assert.deepEqual(h.state.cancelCalls, [], 'a terminal native failure does not issue another native cancel');
+  assert.deepEqual(h.state.releaseCalls, [started.sessionId]);
+  assert.equal(controller.getStatus().state, 'cancelled');
+  assert.deepEqual(h.state.openCalls, []);
+  assert.deepEqual(h.state.sources, []);
 });
 
 test('an older status response cannot replace a newer ready result', async (t) => {

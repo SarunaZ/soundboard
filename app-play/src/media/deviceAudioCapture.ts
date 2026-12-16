@@ -5,7 +5,7 @@ import { disposeLocalAudioSource, openLocalAudioFile, type LocalAudioSource } fr
 
 export type DeviceAudioState = 'idle' | 'requesting-permission' | 'preparing' | 'recording' | 'stopping' | 'ready' | 'failed' | 'cancelled';
 export type DeviceAudioResult = { uri: string; durationMs: number; sampleRate: number; channels: number; frames: number; peak: number; rms: number; quiet: boolean };
-export type DeviceAudioStatus = { sessionId: string | null; state: DeviceAudioState; elapsedMs: number; error: string | null; result?: DeviceAudioResult; stopReason?: string };
+export type DeviceAudioStatus = { sessionId: string | null; state: DeviceAudioState; elapsedMs: number; audioDetected?: boolean; error: string | null; result?: DeviceAudioResult; stopReason?: string };
 type NativeDeviceAudioModule = {
   getStatus(): Promise<DeviceAudioStatus>;
   start(sessionId: string): Promise<DeviceAudioStatus>;
@@ -24,6 +24,14 @@ export function isDeviceAudioCaptureSupported(): boolean {
   return deviceAudioCaptureBuildEnabled && Platform.OS === 'android' && Number(Platform.Version) >= 29 && nativeModule !== null;
 }
 
+/** Returns the private staged result left ready after a process restart, if one is available. */
+export async function getRecoverableDeviceAudioCapture(): Promise<DeviceAudioStatus | null> {
+  if (!isDeviceAudioCaptureSupported() || !nativeModule) return null;
+  const status = await nativeModule.getStatus();
+  if (status.state !== 'ready' || !status.sessionId || !status.result?.uri) return null;
+  return status;
+}
+
 export function isDeviceAudioSourceAlreadyOwned(source: LocalAudioSource, current: LocalAudioSource | null, pending: LocalAudioSource | null): boolean {
   return source === current || source === pending;
 }
@@ -36,13 +44,20 @@ function newSessionId(): string {
 /** Owns one native capture session and transfers its WAV into the existing editor cache. */
 export class DeviceAudioCaptureController {
   private sessionId: string | null = null;
-  private status: DeviceAudioStatus = { sessionId: null, state: 'idle', elapsedMs: 0, error: null };
+  private status: DeviceAudioStatus = { sessionId: null, state: 'idle', elapsedMs: 0, audioDetected: false, error: null };
   private startPromise: Promise<DeviceAudioStatus> | null = null;
   private transferPromise: Promise<{ source: LocalAudioSource; quiet: boolean }> | null = null;
   private transferred: { source: LocalAudioSource; quiet: boolean } | null = null;
   private transferAbort: AbortController | null = null;
   private released = false;
   private cancelPromise: Promise<void> | null = null;
+
+  constructor(recovered?: DeviceAudioStatus) {
+    if (recovered?.state === 'ready' && recovered.sessionId && recovered.result) {
+      this.sessionId = recovered.sessionId;
+      this.status = recovered;
+    }
+  }
 
   getStatus(): DeviceAudioStatus { return this.status; }
 
@@ -54,12 +69,12 @@ export class DeviceAudioCaptureController {
     this.released = false;
     this.transferred = null;
     this.cancelPromise = null;
-    this.status = { sessionId, state: 'requesting-permission', elapsedMs: 0, error: null };
+    this.status = { sessionId, state: 'requesting-permission', elapsedMs: 0, audioDetected: false, error: null };
     this.startPromise = nativeModule.start(sessionId).then((next) => this.acceptStatus(next, sessionId));
     try {
       return await this.startPromise;
     } catch (error) {
-      if (this.sessionId === sessionId) this.status = { sessionId, state: 'failed', elapsedMs: 0, error: error instanceof Error ? error.message : 'Could not start device audio recording.' };
+      if (this.sessionId === sessionId) this.status = { sessionId, state: 'failed', elapsedMs: 0, audioDetected: false, error: error instanceof Error ? error.message : 'Could not start device audio recording.' };
       throw error;
     } finally { this.startPromise = null; }
   }
@@ -151,7 +166,7 @@ export class DeviceAudioCaptureController {
         if (!['ready', 'failed', 'cancelled'].includes(this.status.state)) throw new Error('Device audio cancellation is still finishing.');
         await this.releaseNative(sessionId);
       }
-      this.status = { sessionId, state: 'cancelled', elapsedMs: this.status.elapsedMs, error: null };
+      this.status = { sessionId, state: 'cancelled', elapsedMs: this.status.elapsedMs, audioDetected: this.status.audioDetected ?? false, error: null };
       this.sessionId = null;
     })();
     try { await this.cancelPromise; } finally { this.cancelPromise = null; }
@@ -171,7 +186,7 @@ export class DeviceAudioCaptureController {
       };
       if (phase[nextState] < phase[currentState]) return this.status;
     }
-    this.status = next;
+    this.status = { ...next, audioDetected: Boolean(this.status.audioDetected || next.audioDetected) };
     return this.status;
   }
 
@@ -184,4 +199,9 @@ export class DeviceAudioCaptureController {
 
 export function createDeviceAudioCaptureController(): DeviceAudioCaptureController {
   return new DeviceAudioCaptureController();
+}
+
+export function resumeDeviceAudioCaptureController(status: DeviceAudioStatus): DeviceAudioCaptureController {
+  if (status.state !== 'ready' || !status.sessionId || !status.result) throw new Error('No completed device recording is ready.');
+  return new DeviceAudioCaptureController(status);
 }

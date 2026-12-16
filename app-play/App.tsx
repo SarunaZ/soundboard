@@ -11,7 +11,7 @@ import { clearLocalClipArtwork, deleteLocalClip, initializeLocalLibrary, loadLoc
 import { loadPlayPreferences, savePlayPreferences } from './src/data/preferences';
 import { commitDraftArtwork, disposeDraftArtwork, type DraftArtwork } from './src/media/artwork';
 import { cleanupStalePlayCache } from './src/media/cacheMaintenance';
-import { isDeviceAudioCaptureSupported } from './src/media/deviceAudioCapture';
+import { getRecoverableDeviceAudioCapture, isDeviceAudioCaptureSupported } from './src/media/deviceAudioCapture';
 import { importSoundbites } from './src/media/soundbiteTransfer';
 import { CreateFlow, type AssignmentTarget, type InitialAction } from './src/ui/CreateFlow';
 import { ActionButton } from './src/ui/controls';
@@ -22,7 +22,8 @@ import { BOARD_NAV_BAR_HEIGHT, boardStopDockGeometry } from './src/ui/boardScrol
 import { EditorScreen } from './src/ui/EditorScreen';
 import { LibraryScreen } from './src/ui/LibraryScreen';
 import { BrandHeader } from './src/ui/BrandHeader';
-import { useTheme, type ThemeName } from './src/ui/theme';
+import { contrastForeground, useTheme, type ThemeName } from './src/ui/theme';
+import { textColorForBackground } from './src/ui/contrast';
 import { SettingsModal } from './src/ui/SettingsModal';
 import { ClipPlaybackOptionsModal } from './src/ui/ClipPlaybackOptionsModal';
 import { createDeviceOnboardingStorage } from './src/onboarding/storage';
@@ -55,6 +56,7 @@ export default function App() {
   const [flowHidden, setFlowHidden] = useState(false);
   const [assignmentTarget, setAssignmentTarget] = useState<AssignmentTarget>(null);
   const [retry, setRetry] = useState<{ clip: LocalClip; target: AssignmentTarget } | null>(null);
+  const [recoverableDeviceCapture, setRecoverableDeviceCapture] = useState(false);
   const [error, setError] = useState('');
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
@@ -65,6 +67,7 @@ export default function App() {
   const [newBoardRequest, setNewBoardRequest] = useState(0);
   const [boardRevealRequest, setBoardRevealRequest] = useState<{ id: number; boardId: string; padId: string } | null>(null);
   const boardRevealSequence = useRef(0);
+  const recoveryRefreshSequence = useRef(0);
   const [pendingNewBoard, setPendingNewBoard] = useState(false);
   const [entitlement, setEntitlement] = useState<EntitlementState>(() => getEntitlementState());
   const [billing, setBilling] = useState<BillingSnapshot>(() => getBillingSnapshot());
@@ -138,7 +141,25 @@ export default function App() {
     catch (cause) { setDataReady(false); setError(cause instanceof Error ? cause.message : 'Could not read your Play library.'); }
   }, []);
 
+  const refreshRecoverableDeviceCapture = useCallback(async () => {
+    const sequence = ++recoveryRefreshSequence.current;
+    try {
+      const status = await getRecoverableDeviceAudioCapture();
+      if (sequence === recoveryRefreshSequence.current) setRecoverableDeviceCapture(Boolean(status));
+    } catch {
+      if (sequence === recoveryRefreshSequence.current) setRecoverableDeviceCapture(false);
+    }
+  }, []);
+
   useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!dataReady || onboardingState !== 'ready') return;
+    void refreshRecoverableDeviceCapture();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshRecoverableDeviceCapture();
+    });
+    return () => { recoveryRefreshSequence.current += 1; subscription.remove(); };
+  }, [dataReady, onboardingState, refreshRecoverableDeviceCapture]);
   useEffect(() => {
     let current = true;
     void (async () => {
@@ -205,7 +226,7 @@ export default function App() {
     boardRevealSequence.current += 1;
     setBoardRevealRequest({ id: boardRevealSequence.current, boardId, padId });
   }, []);
-  const startCreation = useCallback((target: AssignmentTarget, initialAction?: InitialAction, libraryOnly = false) => {
+  const startCreation = useCallback((target: AssignmentTarget, initialAction?: InitialAction, libraryOnly = false, recoveringCapture = false) => {
     if (shouldPromptForHiddenDraft(Boolean(flow), flowHidden)) {
       Alert.alert('Your sound draft is waiting', 'Resume the existing draft before starting another sound, or cancel this new creation.', [
         { text: 'Cancel', style: 'cancel' },
@@ -215,7 +236,7 @@ export default function App() {
     }
     if (!dataReady) { setError('Load your Play data before creating a sound.'); return; }
     stop();
-    if (!isPro()) {
+    if (!isPro() && !recoveringCapture) {
       try {
         const usage = getUsage();
         if (usage.librarySounds >= FREE_LIMITS.librarySounds) { setLimitDialog({ kind: 'librarySounds' }); return; }
@@ -242,7 +263,7 @@ export default function App() {
     setLimitDialog(null);
     if (request) startCreation(request.target, request.initialAction, true);
   }, [startCreation]);
-  const cancelCreation = useCallback(() => { setFlow(null); setFlowHidden(false); refresh(); }, [refresh]);
+  const cancelCreation = useCallback(() => { setFlow(null); setFlowHidden(false); refresh(); void refreshRecoverableDeviceCapture(); }, [refresh, refreshRecoverableDeviceCapture]);
   const manageLibraryForDraft = useCallback(() => { draftReturnPage.current = page; setPage('library'); setFlowHidden(true); }, [page]);
   const playClip = useCallback(async (clip: LocalClip, padId?: string, boardId?: string, protectedPlayback = false): Promise<void> => {
     try {
@@ -333,17 +354,18 @@ export default function App() {
   return <SafeAreaProvider><SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top', 'bottom']}>
     <StatusBar style={isDark ? 'light' : 'dark'} />
     <View style={[styles.shell, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]}>
-      <BrandHeader theme={theme} optionsButtonRef={appOptionsButton} onOptions={toggleAppOptions} hidden={settingsVisible || page === 'pro'} />
+      <BrandHeader theme={theme} optionsButtonRef={appOptionsButton} onOptions={toggleAppOptions} hidden={settingsVisible || page === 'pro' || Boolean(flow && !flowHidden)} />
+      {recoverableDeviceCapture && dataReady && page !== 'pro' && !settingsVisible && !flow ? <Pressable accessibilityRole="button" accessibilityLabel="Review interrupted device recording" onPress={() => startCreation(null, undefined, false, true)} style={[styles.recoveryBanner, { backgroundColor: theme.surface, borderColor: theme.accent }]}><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>A device recording is ready to review</Text><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.surface]), fontWeight: '900' }}>Review</Text></Pressable> : null}
       {page !== 'pro' && flow && flowHidden ? <Pressable accessibilityRole="button" onPress={resumeDraft} style={[styles.draftBanner, { backgroundColor: theme.surface, borderColor: theme.accent }]}><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>Your sound draft is waiting</Text><Text style={{ color: theme.accent, fontWeight: '900' }}>Resume</Text></Pressable> : null}
 
       <View style={{ flex: 1 }}>
-      <View style={[{ flex: 1, paddingBottom: page === 'pro' ? 0 : stopDockGeometry.clearance, marginHorizontal: page === 'pro' ? -(windowWidth <= 365 ? 12 : 18) : 0 }, settingsVisible && page !== 'pro' && { display: 'none' }]} collapsable={false} pointerEvents={settingsVisible && page !== 'pro' ? 'none' : 'auto'} accessibilityElementsHidden={settingsVisible && page !== 'pro'} importantForAccessibility={settingsVisible && page !== 'pro' ? 'no-hide-descendants' : 'auto'}>
+      <View style={[{ flex: 1, paddingBottom: page === 'pro' ? 0 : stopDockGeometry.clearance, marginHorizontal: page === 'pro' ? -(windowWidth <= 365 ? 12 : 18) : 0 }, settingsVisible && page !== 'pro' && { display: 'none' }]} collapsable={false} pointerEvents={settingsVisible && page !== 'pro' || flow && !flowHidden ? 'none' : 'auto'} accessibilityElementsHidden={settingsVisible && page !== 'pro' || Boolean(flow && !flowHidden)} importantForAccessibility={settingsVisible && page !== 'pro' || flow && !flowHidden ? 'no-hide-descendants' : 'auto'}>
       {page === 'pro' ? <ProScreen theme={theme} billing={billing} entitlement={entitlement} onBack={closePro}
         onPurchase={() => { void purchasePro(); }} onRestore={() => { void restorePro(); }} onRetry={() => { void retryBilling(); }} /> : <>
       {error ? <View style={[styles.notice, { borderColor: retry ? theme.danger : theme.border, backgroundColor: theme.surface }]}>
         <Text accessibilityLiveRegion="polite" style={{ color: theme.text, flex: 1 }}>{error}</Text>
-        {retry ? <Pressable accessibilityRole="button" onPress={retryAssignment} style={[styles.retryButton, { backgroundColor: theme.danger }]}><Text style={{ color: '#fff', fontWeight: '800' }}>Retry</Text></Pressable> : null}
-        <Pressable onPress={() => setError('')} accessibilityRole="button" accessibilityLabel="Dismiss message"><Text style={{ color: theme.muted, paddingHorizontal: 4 }}>×</Text></Pressable>
+        {retry ? <Pressable accessibilityRole="button" onPress={retryAssignment} style={[styles.retryButton, { backgroundColor: theme.danger }]}><Text style={{ color: contrastForeground(theme.danger), fontWeight: '800' }}>Retry</Text></Pressable> : null}
+        <Pressable onPress={() => setError('')} accessibilityRole="button" accessibilityLabel="Dismiss message" hitSlop={8} style={styles.dismissNotice}><Text style={{ color: theme.muted, fontSize: 20 }}>×</Text></Pressable>
       </View> : null}
 
       {!dataReady ? <View style={styles.loadError}><Text style={{ color: theme.text, fontSize: 17, fontWeight: '800' }}>Your local library could not be opened.</Text>
@@ -409,14 +431,14 @@ export default function App() {
       <SettingsModal visible={settingsVisible} theme={theme} appearance={appearance} bottomInset={playback.active ? stopDockGeometry.modalInset : stopDockGeometry.modalInset - stopDockGeometry.clearance} usage={usage} boardNames={boards.boards.map(({ id, name }) => ({ id, name }))} selectedBoardId={boards.activeBoardId} billing={billing} entitlement={entitlement} onOpenPro={openPro} onRestorePro={() => { void restorePro(); }} onBusyChange={setSettingsBusy} onClose={() => setSettingsVisible(false)} onDataChanged={applyRestoredSettings}
         onAppearanceChange={(option) => { setAppearance(option); try { savePlayPreferences({ appearance: option }, isDeviceAudioCaptureSupported()); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save appearance preference.'); } }} />
 
-      {flow ? <View pointerEvents={flowHidden || page === 'pro' ? 'none' : 'auto'} style={[styles.flowOverlay, { backgroundColor: theme.background }, (flowHidden || page === 'pro') && { display: 'none' }]}>
+      {flow ? <View pointerEvents={flowHidden || page === 'pro' ? 'none' : 'auto'} accessibilityViewIsModal={!flowHidden && page !== 'pro'} importantForAccessibility={!flowHidden && page !== 'pro' ? 'yes' : 'no-hide-descendants'} style={[styles.flowOverlay, { backgroundColor: theme.background }, (flowHidden || page === 'pro') && { display: 'none' }]}>
         {Platform.OS === 'ios'
           ? <KeyboardAvoidingView style={[styles.flow, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]} behavior="padding"><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></KeyboardAvoidingView>
           : <View style={[styles.flow, { paddingHorizontal: windowWidth <= 365 ? 12 : 18 }]}><CreateFlow key={flow.key} active={!flowHidden && page !== 'pro'} theme={theme} target={flow.target} initialAction={flow.initialAction} libraryOnly={flow.libraryOnly} onCancel={cancelCreation} onSaved={completeSave} onManageLibrary={manageLibraryForDraft} onExplorePro={openPro} /></View>}
       </View> : null}
 
-      {playback.active ? <View pointerEvents="box-none" style={[styles.stopAllOverlay, { bottom: stopDockGeometry.bottom }]}><Pressable accessibilityRole="button" accessibilityLabel="Stop all sounds" onPress={stop} style={[styles.stopAll, { backgroundColor: theme.surface, borderColor: theme.danger }]}><Icon name="stop" size={17} color={theme.danger} /><Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12 }}>Stop all</Text></Pressable></View> : null}
-      {dataReady && page !== 'pro' ? <View style={[styles.bottomBar, { backgroundColor: theme.navSurface, borderColor: theme.border, marginHorizontal: -(windowWidth <= 365 ? 12 : 18) }]}>
+      {playback.active ? <View pointerEvents="box-none" accessibilityElementsHidden={Boolean(flow && !flowHidden)} importantForAccessibility={flow && !flowHidden ? 'no-hide-descendants' : 'auto'} style={[styles.stopAllOverlay, { bottom: stopDockGeometry.bottom }]}><Pressable accessibilityRole="button" accessibilityLabel="Stop all sounds" onPress={stop} style={[styles.stopAll, { backgroundColor: theme.surface, borderColor: theme.danger }]}><Icon name="stop" size={17} color={theme.danger} /><Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12 }}>Stop all</Text></Pressable></View> : null}
+      {dataReady && page !== 'pro' ? <View accessibilityElementsHidden={Boolean(flow && !flowHidden)} importantForAccessibility={flow && !flowHidden ? 'no-hide-descendants' : 'auto'} style={[styles.bottomBar, { backgroundColor: theme.navSurface, borderColor: theme.border, marginHorizontal: -(windowWidth <= 365 ? 12 : 18) }]}>
         <NavButton label="Board" active={page === 'board'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'board') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('board'); }}><BoardIcon size={29} color={page === 'board' ? theme.accent : theme.muted} /></NavButton>
         <NavButton label="Editor" active={page === 'editor'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'editor') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('editor'); }}><EditorIcon size={29} color={page === 'editor' ? theme.accent : theme.muted} /></NavButton>
         <NavButton label="Library" active={page === 'library'} theme={theme} disabled={settingsVisible && settingsBusy} onPress={() => { if (settingsBusy) return; if (page !== 'library') stop(); setSettingsVisible(false); setAssignmentTarget(null); setPage('library'); }}><LibraryIcon size={29} color={page === 'library' ? theme.accent : theme.muted} /></NavButton>
@@ -450,9 +472,9 @@ function NavButton({ label, active, theme, disabled = false, onPress, children }
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, shell: { flex: 1, paddingHorizontal: 18, paddingTop: 2 }, flow: { flex: 1, paddingHorizontal: 18, paddingTop: 8 }, flowOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }, draftBanner: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  safe: { flex: 1 }, shell: { flex: 1, paddingHorizontal: 18, paddingTop: 2 }, flow: { flex: 1, paddingHorizontal: 18, paddingTop: 8 }, flowOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }, draftBanner: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }, recoveryBanner: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 12 },
   appOptionsRoot: { flex: 1 }, optionsMenu: { position: 'absolute', width: 176, borderWidth: 1, borderRadius: 14, paddingVertical: 6, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 12, elevation: 14 }, optionsRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 9 }, loadError: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 14, padding: 24 },
-  notice: { minHeight: 50, borderRadius: 15, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7, alignItems: 'center', flexDirection: 'row', gap: 10 }, retryButton: { minHeight: 40, minWidth: 68, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  notice: { minHeight: 50, borderRadius: 15, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7, alignItems: 'center', flexDirection: 'row', gap: 10 }, retryButton: { minHeight: 40, minWidth: 68, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, dismissNotice: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginVertical: -8, marginRight: -8 },
   bottomBar: { height: BOARD_NAV_BAR_HEIGHT, borderTopWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginHorizontal: -18 }, navItem: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 10, paddingBottom: 15, position: 'relative' }, navIndicator: { position: 'absolute', bottom: 5, height: 4, width: 70, borderRadius: 2 },
   stopAllOverlay: { position: 'absolute', left: 18, right: 18, height: 48, alignItems: 'center', justifyContent: 'center', zIndex: 12 }, stopAll: { minHeight: 48, alignSelf: 'center', borderWidth: 1, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
 });

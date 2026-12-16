@@ -114,7 +114,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
                 else finishPurchase("error", queryError ?: "Google Play reports an existing purchase, but its ownership could not be confirmed. Restore purchases or retry.")
               }
             } else if (result == null || result.responseCode != BillingClient.BillingResponseCode.OK) {
-              val text = result?.debugMessage?.takeIf { it.isNotBlank() } ?: "Google Play could not start checkout. Try again."
+              val text = "Google Play could not start checkout. Check your connection and Play account, then retry."
               finishPurchase("error", text)
             } else {
               status = "ready"
@@ -170,7 +170,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
         connected = result.responseCode == BillingClient.BillingResponseCode.OK
         if (!connected) {
           status = "unavailable"
-          message = result.debugMessage.ifBlank { "Google Play Billing is unavailable." }
+          message = "Could not connect to Google Play Billing. Check your connection and try again."
           emit()
         }
         callback(connected)
@@ -214,7 +214,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
             message = null
           } else {
             status = "error"
-            message = queryError ?: productError ?: "Could not check Google Play purchases. Try again."
+            message = queryError ?: productError ?: "Could not check Google Play purchases. Check your connection, then retry or restore purchases."
             applyOfflineGraceAfterUncertainCheck()
           }
           emit()
@@ -252,7 +252,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
       offerToken = offer?.offerToken
       price = offer?.formattedPrice
       if (details == null) {
-        callback(null, result.debugMessage.ifBlank { "Stimmyz Pro is not currently available for purchase." })
+        callback(null, "Stimmyz Pro is unavailable from Google Play right now. Check your connection and try again later.")
       } else {
         emit()
         callback(details, null)
@@ -269,7 +269,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
     val params = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
     billing.queryPurchasesAsync(params) { result, purchases ->
       if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-        callback(false, result.debugMessage.ifBlank { "Could not restore purchases from Google Play." })
+        callback(false, "Could not check Google Play purchases. Check your connection, then retry or restore purchases.")
         return@queryPurchasesAsync
       }
       val matching = purchases.filter { it.products.contains(PRODUCT_ID) }
@@ -319,7 +319,7 @@ class SoundboardPlayBillingModule : Module(), PurchasesUpdatedListener {
         else finishPurchase("error", queryError ?: "Google Play reports an existing purchase, but its ownership could not be confirmed. Restore purchases or retry.")
       }
       BillingClient.BillingResponseCode.USER_CANCELED -> finishPurchase("cancelled", "Purchase canceled. You were not charged.")
-      else -> finishPurchase("error", result.debugMessage.ifBlank { "Google Play could not confirm the purchase. Check your Play account, then retry or restore purchases." })
+      else -> finishPurchase("error", "Google Play could not confirm the purchase. Check your connection and Play account, then retry or restore purchases.")
     }
   }
 

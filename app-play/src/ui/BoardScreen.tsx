@@ -20,6 +20,7 @@ import { QuotaExceededError } from '../monetization/limits';
 import { FREE_LIMITS } from '../monetization/limits';
 import { isPro } from '../monetization/entitlements';
 import { contrastForeground } from './theme';
+import { textColorForBackground } from './contrast';
 import { PROTECTED_HOLD_MS, holdProgress, movedBeyondHoldThreshold, runBoardHold } from './boardHold';
 import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
 import { LibraryScreen } from './LibraryScreen';
@@ -801,7 +802,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
       </Pressable>
     </View>
     <View style={[styles.search, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      {editing ? <Pressable onPress={() => { cancelPadHold(); setSettingsOpen(true); }} accessibilityRole="button" accessibilityLabel={`Board settings for ${active.name}`} style={styles.settingsReopen}><Icon name="spark" size={17} color={theme.accent} /><Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>Board settings</Text></Pressable>
+      {editing ? <Pressable onPress={() => { cancelPadHold(); setSettingsOpen(true); }} accessibilityRole="button" accessibilityLabel={`Board settings for ${active.name}`} style={styles.settingsReopen}><Icon name="spark" size={17} color={theme.accent} /><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.background]), fontSize: 13, fontWeight: '700' }}>Board settings</Text></Pressable>
         : <><Icon name="search" size={21} color={theme.muted} /><TextInput value={search} onChangeText={setSearch} placeholder="Search soundbites…" placeholderTextColor={theme.muted} accessibilityLabel="Search pads" returnKeyType="search" selectionColor={theme.focus} style={[styles.searchInput, { color: theme.text }]} /></>}
     </View>
     <View style={[styles.boardViewportRow, active.scrollbarSide === 'left' && { flexDirection: 'row-reverse' }]}>
@@ -906,7 +907,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
             accessibilityRole="button" accessibilityActions={!editing && usableClip && !soundProtected ? [{ name: 'activate', label: `Play ${padLabel}` }, { name: 'protectPlayback', label: 'Protect playback' }] : undefined}
             onAccessibilityAction={!editing && usableClip && !soundProtected ? (event) => { if (event.nativeEvent.actionName === 'protectPlayback') accessibilityProtect(pad, clip!); else if (event.nativeEvent.actionName === 'activate') playPadNow(pad); } : undefined}
             accessibilityState={{ selected: isSelected, disabled: soundProtected }}
-            accessibilityLabel={`${editing ? selectedMovePadId ? `Move to ${padLabel}` : clip ? `Play ${padLabel}. Use its grip to move.` : `Add sound to ${padLabel}` : soundProtected ? `${padLabel}, protected playback. Disabled until playback finishes or you stop it.` : voice ? `${padLabel}, playing. Hold one second to protect playback.` : clip ? `Play ${padLabel}. Hold one second to protect playback.` : `Add sound to ${padLabel}`}${revealedPadId === pad.id ? '. Newly added sound.' : ''}`}
+            accessibilityLabel={`${editing ? selectedMovePadId ? `Move to ${padLabel}` : clip ? `Play ${padLabel}. Use its grip to move.` : `Add sound to ${padLabel}` : soundProtected ? `${padLabel}, protected playback. Disabled until playback finishes or you stop it.` : voice ? `${padLabel}, playing. Hold one second to protect playback.` : clip ? `Play ${padLabel}. Hold one second to protect playback.` : `Add sound to ${padLabel}`}${revealedPadId === pad.id ? ' Newly added sound.' : ''}`}
             style={({ pressed }) => [styles.tile, {
               backgroundColor: pad.clipId !== null ? color : theme.surface,
               borderColor: pad.clipId !== null ? 'transparent' : theme.border,
@@ -975,14 +976,14 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
         <Panel theme={theme} style={styles.boardSettingsDialog}>
           <View style={styles.boardSettingsHeader}>
             <View style={[styles.settingsIcon, { backgroundColor: theme.surfaceAlt }]}><Icon name="pencil" size={18} color={theme.accent} /></View>
-            <View style={{ flex: 1 }}><Text style={[styles.settingsEyebrow, { color: theme.accent }]}>EDIT BOARD</Text><Text accessibilityRole="header" style={[styles.settingsTitle, { color: theme.text }]}>{active.name}</Text></View>
+            <View style={{ flex: 1 }}><Text style={[styles.settingsEyebrow, { color: textColorForBackground(theme.accent, theme.text, [theme.surface]) }]}>EDIT BOARD</Text><Text accessibilityRole="header" style={[styles.settingsTitle, { color: theme.text }]}>{active.name}</Text></View>
             <Pressable onPress={() => { cancelPadHold(); setSettingsOpen(false); setBoardNameEditing(false); }} accessibilityRole="button" accessibilityLabel="Close board settings" style={[styles.settingsClose, { backgroundColor: theme.surfaceAlt }]}><Icon name="close" size={19} color={theme.text} /></Pressable>
           </View>
           <Text style={[styles.settingsIntro, { color: theme.muted }]}>Personalize this board without changing your other boards.</Text>
           {boardNameEditing ? <View style={styles.boardRenameForm}>
             <TextInput value={boardNameDraft} onChangeText={setBoardNameDraft} placeholder="Board name" placeholderTextColor={theme.muted} maxLength={40} accessibilityLabel="Board name" returnKeyType="done" onSubmitEditing={saveBoardName} selectionColor={theme.focus} style={[styles.boardNameInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.raised }]} />
             <View style={styles.actions}><ActionButton label="Cancel" onPress={() => { setBoardNameEditing(false); setBoardNameDraft(active.name); }} theme={theme} /><ActionButton label="Save name" onPress={saveBoardName} theme={theme} variant="primary" disabled={!boardNameDraft.trim()} /></View>
-          </View> : <Pressable onPress={() => { setBoardNameDraft(active.name); setBoardNameEditing(true); }} accessibilityRole="button" accessibilityLabel={`Rename board ${active.name}`} style={[styles.renameBoardButton, { backgroundColor: theme.surfaceAlt }]}><Icon name="pencil" size={15} color={theme.accent} /><Text style={{ color: theme.accent, fontSize: 12, fontWeight: '700' }}>Rename board</Text></Pressable>}
+          </View> : <Pressable onPress={() => { setBoardNameDraft(active.name); setBoardNameEditing(true); }} accessibilityRole="button" accessibilityLabel={`Rename board ${active.name}`} style={[styles.renameBoardButton, { backgroundColor: theme.surfaceAlt }]}><Icon name="pencil" size={15} color={theme.accent} /><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.surfaceAlt]), fontSize: 12, fontWeight: '700' }}>Rename board</Text></Pressable>}
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.boardOrderRow}>
             <Text style={[styles.preferenceLabel, { color: theme.text }]}>Board order</Text>
@@ -993,15 +994,15 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Grid size</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.grid === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.grid === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>More sounds</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.navigation === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.navigation === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Scroll rail side</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.scrollbarSide === value ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.scrollbarSide === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <Pressable accessibilityRole="switch" accessibilityLabel="Allow overlapping sounds" accessibilityState={{ checked: active.allowOverlap }} onPress={() => onChange(setBoardPreferences(active.id, { allowOverlap: !active.allowOverlap }))} style={styles.overlapRow}>

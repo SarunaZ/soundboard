@@ -18,18 +18,10 @@ import type { EntitlementState } from '../monetization/entitlements';
 import { getUsage } from '../data/usage';
 import { backupRestoreMessage } from './backupRestoreCopy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { mixHex } from './contrast';
 
 const themePickerOrder: ThemeName[] = ['Peach', 'Mint', 'Snow', 'Ice', 'Vanilla', 'Chocolate', 'Grape', 'Nut', 'Blackberry'];
 
-function mixHex(foreground: string, background: string, foregroundWeight: number): string {
-  const front = foreground.match(/^#([\da-f]{6})$/i)?.[1];
-  const back = background.match(/^#([\da-f]{6})$/i)?.[1];
-  if (!front || !back) return background;
-  return `#${[0, 2, 4].map((offset) => Math.round(
-    parseInt(back.slice(offset, offset + 2), 16) * (1 - foregroundWeight)
-      + parseInt(front.slice(offset, offset + 2), 16) * foregroundWeight,
-  ).toString(16).padStart(2, '0')).join('')}`;
-}
 
 export function SettingsModal({ visible, theme, appearance, bottomInset = 78, usage, boardNames, selectedBoardId, billing, entitlement, onOpenPro, onRestorePro, onAppearanceChange, onDataChanged, onBusyChange, onClose }: {
   visible: boolean; theme: Theme; appearance: ThemeName; bottomInset?: number; usage: Usage; boardNames: Array<{ id: string; name: string }>; selectedBoardId: string; billing: BillingSnapshot; entitlement: EntitlementState; onOpenPro: () => void; onRestorePro: () => void; onAppearanceChange: (value: ThemeName) => void; onDataChanged: () => void; onBusyChange: (busy: boolean) => void; onClose: () => void;
@@ -103,6 +95,7 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
   const padFill = isPro ? 100 : Math.min(100, focusedPads / FREE_LIMITS.padsPerBoard * 100);
   const localizedPrice = billing.availability === 'available' ? billing.localizedPrice : null;
   const version = appConfig.expo.version;
+  const buildNumber = appConfig.expo.android.versionCode;
   const noticePageSize = 12;
   const filteredNotices = useMemo(() => {
     const query = noticeSearch.trim().toLocaleLowerCase();
@@ -226,7 +219,7 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
           <Text style={[styles.chevron, { color: theme.accent }]}>{showAbout ? '⌃' : '→'}</Text>
         </Pressable>
         {showAbout ? <View style={[styles.aboutDetails, { borderTopColor: theme.border }]}>
-          <Text style={[styles.aboutLine, { color: theme.text }]}>Version {version}</Text>
+          <Text style={[styles.aboutLine, { color: theme.text }]}>Version {version} · Build {buildNumber}</Text>
           <Text style={[styles.aboutCopy, { color: theme.muted }]}>Sounds, boards and artwork are stored in this app on your device. Uninstalling the app removes that data. Exporting a backup saves a copy to the location you choose. Artwork comes from images you select in your Gallery. Google Play processes purchase details if you choose to buy Pro.</Text>
           <Text style={[styles.aboutCopy, { color: theme.muted }]}>This app uses open-source software. Its dependency notices are included below and available offline.</Text>
           <Pressable accessibilityRole="button" accessibilityState={{ expanded: showNotices }} onPress={() => setShowNotices((open) => !open)} style={styles.privacyButton}>
@@ -276,7 +269,7 @@ export function SettingsModal({ visible, theme, appearance, bottomInset = 78, us
           </Pressable>
           {showPrivacy ? <View style={[styles.privacyDetails, { borderTopColor: theme.border }]}>
             <Text style={[styles.aboutCopy, { color: theme.muted }]}>Stimmyz stores your sounds, board settings and selected artwork in app-private storage. The app does not sync them to an account. A backup is created only when you choose Export and select a destination; that copy is managed by the destination you choose.</Text>
-            <Text style={[styles.aboutCopy, { color: theme.muted }]}>Microphone recording starts only after you choose Record your voice and grant Android permission. {isDeviceAudioCaptureSupported() ? 'Device audio recording is available in this testing build; Android shows its capture consent and some apps may block capture.' : 'Device audio recording is not enabled in this build.'} Captures stay in your local Library unless you explicitly export a backup.</Text>
+            <Text style={[styles.aboutCopy, { color: theme.muted }]}>Microphone recording starts only after you choose Record your voice and grant Android permission. {isDeviceAudioCaptureSupported() ? 'Device audio recording asks for Android capture consent; some apps may block capture.' : 'Device audio recording is not enabled in this build.'} Recordings are stored in your app’s private Library and included only when you explicitly export a backup.</Text>
             <Text style={[styles.aboutCopy, { color: theme.muted }]}>The app does not attach recordings, filenames or diagnostics to a problem report. Review anything you choose to share before sending it.</Text>
           </View> : null}
           <ActionButton label="Report a problem" onPress={() => void reportProblem()} theme={theme} variant="secondary" />

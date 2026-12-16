@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Theme } from './theme';
 import { ActionButton, Panel } from './controls';
 import { Icon } from './Icons';
+import { contrastForeground } from './contrast';
 
 // Deliberately inactive until the owner confirms the published policy. No probe or request is made on modal open.
 const TERMS_PAGE_PUBLISHED = false;
@@ -26,7 +27,7 @@ export function RecordingRightsModal({
   useEffect(() => {
     if (visible) { setChecked(false); setShowSummary(false); }
   }, [visible]);
-  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss} statusBarTranslucent>
+  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss} statusBarTranslucent accessibilityViewIsModal>
     <View style={[styles.scrim, { paddingTop: Math.max(20, insets.top + 12), paddingBottom: Math.max(20, insets.bottom + 12) }]}>
       <Panel theme={theme} style={styles.card}>
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
@@ -35,17 +36,17 @@ export function RecordingRightsModal({
         <Text accessibilityRole="header" style={[styles.modalTitle, { color: theme.text }]}>Record responsibly</Text>
         <Text style={[styles.intro, { color: theme.text }]}>Only record audio you created, have permission to use, or are otherwise legally allowed to record. Respect copyright and others’ rights.</Text>
         <Pressable onPress={() => setShowSummary((current) => !current)} accessibilityRole="button" accessibilityState={{ expanded: showSummary }} style={styles.readLink}>
-          <Text style={{ color: theme.focus, fontWeight: '800', fontSize: 13, textDecorationLine: 'underline' }}>{showSummary ? 'Hide' : 'Read'} the relevant terms</Text>
+          <Text style={{ color: theme.focus, fontWeight: '800', fontSize: 13, textDecorationLine: 'underline' }}>{showSummary ? 'Hide' : 'Read'} recording guidance</Text>
           <Text style={{ color: theme.focus, fontSize: 14, fontWeight: '800' }}>→</Text>
         </Pressable>
         {showSummary ? <View style={[styles.summary, { backgroundColor: theme.raised, borderColor: theme.border }]}>
-          <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Offline recording summary · QA draft</Text>
+          <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Recording guidance</Text>
           <Text style={{ color: theme.text, fontSize: 13, lineHeight: 19 }}>Use recording only for audio you created, have permission to use, or are otherwise legally allowed to record. Keep other people’s rights and applicable restrictions in mind. A license or legal exception may allow recording.</Text>
           {TERMS_URL ? <Pressable accessibilityRole="link" onPress={() => { void Linking.openURL(TERMS_URL).catch(() => {}); }} style={styles.publishedLink}><Text style={{ color: theme.focus, fontSize: 13, fontWeight: '800' }}>Open published Terms of Service</Text></Pressable> : null}
         </View> : null}
-        <Pressable onPress={() => setChecked((current) => !current)} accessibilityRole="checkbox" accessibilityState={{ checked }} style={[styles.checkboxRow, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-          <View style={[styles.checkbox, { borderColor: checked ? theme.primary : theme.muted, backgroundColor: checked ? theme.primary : theme.surface }]}>{checked ? <Text style={styles.checkmark}>✓</Text> : null}</View>
-          <Text style={{ flex: 1, color: theme.text, fontSize: 14, lineHeight: 20 }}>I understand and agree to the Terms of Service.</Text>
+        <Pressable onPress={() => setChecked((current) => !current)} accessibilityRole="checkbox" accessibilityLabel="I understand that I am responsible for having the right to record and use this audio" accessibilityState={{ checked }} style={[styles.checkboxRow, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+          <View style={[styles.checkbox, { borderColor: checked ? theme.primary : theme.muted, backgroundColor: checked ? theme.primary : theme.surface }]}>{checked ? <Text style={[styles.checkmark, { color: contrastForeground(theme.primary) }]}>✓</Text> : null}</View>
+          <Text style={{ flex: 1, color: theme.text, fontSize: 14, lineHeight: 20 }}>I understand that I’m responsible for having the right to record and use this audio.</Text>
         </Pressable>
         </ScrollView>
         {error ? <Text accessibilityLiveRegion="polite" style={{ color: theme.danger, fontSize: 13 }}>{error}</Text> : null}
@@ -53,7 +54,7 @@ export function RecordingRightsModal({
           <ActionButton label="Not now" onPress={onDismiss} theme={theme} variant="secondary" buttonStyle={stackedActions ? styles.stackedActionButton : styles.inlineActionButton} />
           <ActionButton label="Continue" onPress={() => { if (checked) onAccept(); }} theme={theme} variant="primary" buttonStyle={stackedActions ? styles.stackedActionButton : styles.inlineActionButton} disabled={!checked} />
         </View>
-        <Text style={[styles.rightsFooter, { color: theme.muted }]}>{TERMS_URL ? 'The offline summary is not the full Terms of Service. Read the published Terms before accepting.' : 'The published Terms of Service page is not available in this QA build. This acknowledgment will not count as acceptance of the published Terms.'} Importing files, playing sounds, and browsing remain available without it.</Text>
+        <Text style={[styles.rightsFooter, { color: theme.muted }]}>{TERMS_URL ? 'This reminder does not replace the Terms of Service.' : 'This reminder is not acceptance of the Terms of Service.'} Importing files, playing sounds, and browsing remain available without it.</Text>
       </Panel>
     </View>
   </Modal>;

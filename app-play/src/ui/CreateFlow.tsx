@@ -6,7 +6,7 @@ import { useKeyboardInputReveal } from '../../../app-client/src/keyboard/useKeyb
 import { disposeLocalAudioSource, invalidateLocalAudioRender, pickLocalAudioSource, renderLocalAudioRange, saveLocalAudioRender, type LocalAudioRender, type LocalAudioSource } from '../media/localAudio';
 import { createLocalAudioRecorder } from '../media/recording';
 import { createDeviceRecordingRightsStorage, RecordingCommandGate, RecordingRightsCoordinator, type RecordingRightsStorage } from '../media/recordingRights';
-import { createDeviceAudioCaptureController, isDeviceAudioCaptureSupported, isDeviceAudioSourceAlreadyOwned, type DeviceAudioCaptureController, type DeviceAudioStatus } from '../media/deviceAudioCapture';
+import { createDeviceAudioCaptureController, getRecoverableDeviceAudioCapture, resumeDeviceAudioCaptureController, isDeviceAudioCaptureSupported, isDeviceAudioSourceAlreadyOwned, type DeviceAudioCaptureController, type DeviceAudioStatus } from '../media/deviceAudioCapture';
 import { disposeDraftArtwork, type DraftArtwork } from '../media/artwork';
 import type { LocalClip } from '../data/library';
 import { ActionButton, GradientFill, Panel } from './controls';
@@ -18,10 +18,11 @@ import { pickGalleryArtwork } from './ArtworkPicker';
 import { Icon } from './Icons';
 import { QuotaExceededError } from '../monetization/limits';
 import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
-import { contrastForeground } from './contrast';
+import { contrastForeground, textColorForBackground } from './contrast';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AddSoundSources } from './AddSoundSources';
 import { RecordingRightsModal } from './RecordingRightsModal';
+import { getDeviceCaptureIssue, type DeviceCaptureIssue } from './deviceCaptureOutcome';
 
 export type AssignmentTarget = { boardId: string; padId?: string; expectedClipId?: string | null } | null;
 export type InitialAction = 'file' | 'record' | 'device-audio';
@@ -70,6 +71,8 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewComplete, setPreviewComplete] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceAudioStatus | null>(null);
+  const [deviceRecoveryChecked, setDeviceRecoveryChecked] = useState(false);
+  const [deviceCaptureIssue, setDeviceCaptureIssue] = useState<DeviceCaptureIssue | null>(null);
   const [message, setMessage] = useState('');
   const [rightsModalVisible, setRightsModalVisible] = useState(false);
   const [rightsError, setRightsError] = useState('');
@@ -98,6 +101,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const deviceRefreshPendingRef = useRef(false);
   const deviceResultHandledRef = useRef(false);
   const deviceSourceOfferedRef = useRef(false);
+  const recoveredDeviceCaptureRef = useRef(false);
   const recordingRef = useRef(false);
   const appStateRef = useRef(AppState.currentState);
   const permissionPendingRef = useRef(false);
@@ -135,7 +139,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       return true;
     });
     return () => subscription.remove();
-  }, [active, step, busy, source]);
+  }, [active, step, busy, source, deviceRecoveryChecked]);
 
   useEffect(() => {
     if (active) return;
@@ -144,6 +148,25 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     if (recorderRef.current) void interruptRecording();
     if (deviceCaptureRef.current) void discardDeviceCapture();
   }, [active]);
+
+  useEffect(() => {
+    if (!active || deviceRecoveryChecked) return;
+    if (!isDeviceAudioCaptureSupported()) { setDeviceRecoveryChecked(true); return; }
+    let cancelled = false;
+    void getRecoverableDeviceAudioCapture().then((status) => {
+      if (cancelled || !mountedRef.current) return;
+      if (status && !deviceCaptureRef.current && !recorderRef.current) {
+        initialActionStartedRef.current = true;
+        const capture = resumeDeviceAudioCaptureController(status);
+        deviceCaptureRef.current = capture;
+        recoveredDeviceCaptureRef.current = true;
+        setDeviceStatus(status);
+      }
+    }).catch(() => {
+      if (!cancelled && mountedRef.current) setMessage('Could not check for a previous recording. You can still import a file.');
+    }).finally(() => { if (!cancelled && mountedRef.current) setDeviceRecoveryChecked(true); });
+    return () => { cancelled = true; };
+  }, [active, deviceRecoveryChecked]);
 
   useEffect(() => {
     let mounted = true;
@@ -180,7 +203,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   }, []);
 
   useEffect(() => {
-    if (!active || !initialAction || initialActionStartedRef.current) return;
+    if (!active || !deviceRecoveryChecked || deviceCaptureRef.current || !initialAction || initialActionStartedRef.current) return;
     let cancelled = false;
     const frame = requestAnimationFrame(() => {
       if (cancelled || !mountedRef.current || initialActionStartedRef.current) return;
@@ -194,7 +217,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       });
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [active, initialAction]);
+  }, [active, initialAction, deviceRecoveryChecked]);
 
   useEffect(() => {
     if (!active) return;
@@ -401,55 +424,54 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   async function startDeviceCapture() {
     if (busy || recorderRef.current || deviceCaptureRef.current || permissionPendingRef.current) return;
     const capture = createDeviceAudioCaptureController();
+    recoveredDeviceCaptureRef.current = false;
     deviceCaptureRef.current = capture;
     deviceResultHandledRef.current = false;
     deviceSourceOfferedRef.current = false;
-    setBusy(true); setMessage('Android will ask for audio permission and recording consent. Only compatible apps can be captured.');
+    setDeviceCaptureIssue(null);
+    setDeviceStatus(capture.getStatus());
+    setBusy(true); setMessage('');
     try {
       const status = await capture.start();
       if (!mountedRef.current || deviceCaptureRef.current !== capture) { await capture.cancel(); return; }
       setDeviceStatus(status);
-      if (status.state === 'recording' || status.state === 'preparing') {
-        setMessage('Recording device audio. Switch to a compatible app, then return here or use Stop in the notification.');
-      } else if (status.state === 'requesting-permission') {
-        setMessage('Complete the Android permission and capture prompts. The session will remain available when you return.');
-      } else if (status.state === 'cancelled') {
+      if (status.state === 'cancelled') {
         try { await capture.cancel(); deviceCaptureRef.current = null; setDeviceStatus(null); setMessage('Recording consent was cancelled. Nothing was saved.'); }
         catch (error) { setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing.'); }
       } else if (status.state === 'failed') {
-        try { await capture.cancel(); deviceCaptureRef.current = null; setDeviceStatus(null); setMessage(status.error || 'Could not start device audio recording.'); }
-        catch (error) { setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing.'); }
+        await showDeviceCaptureIssue(capture, status);
       } else if (status.state === 'ready') {
         await finishDeviceCapture(capture);
       } else if (status.state === 'idle') {
-        deviceCaptureRef.current = null; setMessage(status.error || 'Device audio recording did not start.');
+        await showDeviceCaptureIssue(capture, status, status.error || 'Device audio recording did not start.');
       }
     } catch (error) {
-      setDeviceStatus(capture.getStatus());
-      setMessage(error instanceof Error ? error.message : 'Could not start device audio recording.');
-      try { await capture.cancel(); if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null; setDeviceStatus(null); }
-      catch (cleanupError) { setDeviceStatus(capture.getStatus()); setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.'); }
+      const status = capture.getStatus();
+      if (status.state === 'cancelled') {
+        try { await capture.cancel(); if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null; setDeviceStatus(null); setDeviceCaptureIssue(null); setMessage('Recording consent was cancelled. Nothing was saved.'); }
+        catch (cleanupError) { setDeviceStatus(status); setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing.'); }
+      } else {
+        await showDeviceCaptureIssue(capture, status, error);
+      }
     } finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function refreshDeviceCapture() {
     const capture = deviceCaptureRef.current;
-    if (!capture || deviceRefreshPendingRef.current || AppState.currentState !== 'active') return;
+    if (!capture || recoveredDeviceCaptureRef.current || deviceRefreshPendingRef.current || deviceResultHandledRef.current || AppState.currentState !== 'active') return;
     deviceRefreshPendingRef.current = true;
     try {
       const status = await capture.refresh();
-      if (!mountedRef.current || capture !== deviceCaptureRef.current) return;
+      if (!mountedRef.current || capture !== deviceCaptureRef.current || deviceResultHandledRef.current) return;
       setDeviceStatus(status);
       if (status.state === 'ready') await finishDeviceCapture(capture);
-      else if (status.state === 'recording') {
-        setMessage((current) => current.startsWith('Complete the Android permission') || current.startsWith('Android will ask for audio permission')
-          ? 'Recording device audio. Switch to a compatible app, then return here or use Stop in the notification.' : current);
-      }
-      else if (status.state === 'stopping') setMessage((current) => current.startsWith('Complete the Android permission') || current.startsWith('Recording device audio. Switch')
-        ? 'Finishing device audio…' : current);
-      else if (status.state === 'failed' || status.state === 'cancelled') {
+      else if (status.state === 'failed') {
         deviceResultHandledRef.current = true;
-        setMessage(status.error || (status.state === 'cancelled' ? 'Device audio recording was cancelled. Nothing was saved.' : 'Device audio recording could not be completed.'));
+        await showDeviceCaptureIssue(capture, status);
+      } else if (status.state === 'cancelled') {
+        deviceResultHandledRef.current = true;
+        setDeviceCaptureIssue(null);
+        setMessage(status.error || 'Device audio recording was cancelled. Nothing was saved.');
         try {
           await capture.cancel();
           if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
@@ -463,6 +485,26 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     } catch (error) {
       if (mountedRef.current && capture === deviceCaptureRef.current) setMessage(error instanceof Error ? error.message : 'Could not check device audio recording status.');
     } finally { deviceRefreshPendingRef.current = false; }
+  }
+
+  async function showDeviceCaptureIssue(capture: DeviceAudioCaptureController, status: DeviceAudioStatus, error?: unknown) {
+    if (!mountedRef.current || capture !== deviceCaptureRef.current) return;
+    setDeviceStatus(status);
+    setDeviceCaptureIssue(getDeviceCaptureIssue(status, error));
+    setMessage('');
+    if (status.state !== 'failed') return;
+    try {
+      await capture.cancel();
+      if (!mountedRef.current || capture !== deviceCaptureRef.current) return;
+      deviceCaptureRef.current = null;
+      recoveredDeviceCaptureRef.current = false;
+      setDeviceStatus(null);
+    } catch (cleanupError) {
+      if (mountedRef.current && capture === deviceCaptureRef.current) {
+        setDeviceStatus(capture.getStatus());
+        setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.');
+      }
+    }
   }
 
   async function stopDeviceCapture() {
@@ -484,15 +526,24 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       }
     } catch (error) {
       if (!op.signal.aborted && mountedRef.current) {
-        setMessage(`${error instanceof Error ? error.message : 'Could not finish device audio recording.'} Try again, record with the microphone, or import a file.`);
-        try {
-          await capture.cancel();
-          if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
-          setDeviceStatus(null);
+        const status = capture.getStatus();
+        if (capture === deviceCaptureRef.current && (status.state === 'ready' || status.state === 'failed')) {
+          await showDeviceCaptureIssue(capture, status, error);
+          deviceResultHandledRef.current = deviceCaptureRef.current === capture;
+        } else if (capture === deviceCaptureRef.current && status.state === 'cancelled') {
+          try {
+            await capture.cancel();
+            if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
+            setDeviceStatus(null); setDeviceCaptureIssue(null); setMessage('Device audio recording was cancelled. Nothing was saved.');
+            deviceResultHandledRef.current = false;
+          } catch (cleanupError) {
+            setDeviceStatus(capture.getStatus());
+            setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.');
+          }
+        } else if (capture === deviceCaptureRef.current) {
+          setDeviceStatus(status);
+          setMessage(error instanceof Error ? error.message : 'Could not finish device audio recording.');
           deviceResultHandledRef.current = false;
-        } catch (cleanupError) {
-          setDeviceStatus(capture.getStatus());
-          setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.');
         }
       }
     } finally { if (mountedRef.current) setBusy(false); }
@@ -506,20 +557,13 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       const adopted = await capture.consumeReady(signal);
       if (capture !== deviceCaptureRef.current || !mountedRef.current || signal?.aborted) { await disposeLocalAudioSource(adopted.source); return; }
       deviceCaptureRef.current = null;
+      recoveredDeviceCaptureRef.current = false;
       setDeviceStatus(null);
       await offerDeviceCapturedSource(capture, adopted.source, adopted.quiet);
     } catch (error) {
       if (mountedRef.current && !signal?.aborted) {
-        setMessage(`${error instanceof Error ? error.message : 'Could not open the captured audio.'} It may be silence or the source app may limit capture. Try again, use the microphone, or import a file.`);
-        try {
-          await capture.cancel();
-          if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
-          setDeviceStatus(null);
-          deviceResultHandledRef.current = false;
-        } catch (cleanupError) {
-          setDeviceStatus(capture.getStatus());
-          setMessage(cleanupError instanceof Error ? cleanupError.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.');
-        }
+        const status = capture.getStatus();
+        if (capture === deviceCaptureRef.current) await showDeviceCaptureIssue(capture, status, error);
       }
     } finally { if (mountedRef.current) setBusy(false); }
   }
@@ -535,6 +579,56 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     await offerCapturedSource(captured, 'Device audio recording', quiet, 'device');
   }
 
+  async function clearDeviceCaptureForChoice(): Promise<boolean> {
+    const capture = deviceCaptureRef.current;
+    if (capture) {
+      deviceResultHandledRef.current = true;
+      controller.current?.abort();
+      try {
+        await capture.cancel();
+      } catch (error) {
+        if (mountedRef.current && capture === deviceCaptureRef.current) {
+          setDeviceStatus(capture.getStatus());
+          setDeviceCaptureIssue(getDeviceCaptureIssue(capture.getStatus(), error));
+          setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.');
+        }
+        return false;
+      }
+      if (!mountedRef.current) return false;
+      if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
+    }
+    deviceResultHandledRef.current = false;
+    setDeviceStatus(null);
+    setDeviceCaptureIssue(null);
+    setMessage('');
+    return true;
+  }
+
+  async function tryAgainDeviceCapture() {
+    if (deviceCaptureIssue?.canRetryOpening && deviceCaptureRef.current) {
+      confirmDiscardDeviceCapture(() => { void requestRecordingAction('device-audio'); });
+      return;
+    }
+    if (!await clearDeviceCaptureForChoice() || !mountedRef.current) return;
+    await requestRecordingAction('device-audio');
+  }
+
+  async function chooseAnotherDeviceSource() {
+    if (deviceCaptureIssue?.canRetryOpening && deviceCaptureRef.current) {
+      confirmDiscardDeviceCapture(() => { setDeviceCaptureIssue(null); setMessage(''); });
+      return;
+    }
+    await clearDeviceCaptureForChoice();
+  }
+
+  function retryOpeningDeviceCapture() {
+    const capture = deviceCaptureRef.current;
+    if (!capture || capture.getStatus().state !== 'ready' || !capture.getStatus().result || busy) return;
+    setDeviceCaptureIssue(null);
+    deviceResultHandledRef.current = false;
+    void finishDeviceCapture(capture, undefined, true);
+  }
+
   async function discardDeviceCapture() {
     const capture = deviceCaptureRef.current;
     if (!capture) return;
@@ -542,17 +636,21 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     try {
       await capture.cancel();
       if (deviceCaptureRef.current === capture) deviceCaptureRef.current = null;
+      recoveredDeviceCaptureRef.current = false;
       deviceResultHandledRef.current = false;
-      if (mountedRef.current) { setDeviceStatus(null); setMessage('Device audio recording discarded. Nothing was saved.'); }
+      if (mountedRef.current) { setDeviceStatus(null); setDeviceCaptureIssue(null); setMessage('Device audio recording discarded. Nothing was saved.'); }
     } catch (error) {
       if (mountedRef.current) { setDeviceStatus(capture.getStatus()); setMessage(error instanceof Error ? error.message : 'Device audio cleanup is still finishing. Use Discard to retry cleanup.'); }
     }
   }
 
-  function confirmDiscardDeviceCapture() {
-    Alert.alert('Discard device recording?', 'The capture will stop and its temporary audio will be deleted. Your existing draft will be kept.', [
-      { text: 'Keep recording', style: 'cancel' },
-      { text: 'Discard recording', style: 'destructive', onPress: () => { void discardDeviceCapture(); } },
+  function confirmDiscardDeviceCapture(afterDiscard?: () => void) {
+    const ready = deviceStatus?.state === 'ready';
+    Alert.alert(ready ? 'Discard completed recording?' : 'Discard device recording?', ready
+      ? 'This will delete the completed temporary audio. Your existing draft will be kept.'
+      : 'The capture will stop and its temporary audio will be deleted. Your existing draft will be kept.', [
+      { text: ready ? 'Keep for later' : 'Keep recording', style: 'cancel' },
+      { text: 'Discard recording', style: 'destructive', onPress: () => { void discardDeviceCapture().then(() => { if (!deviceCaptureRef.current) afterDiscard?.(); }); } },
     ]);
   }
 
@@ -610,6 +708,9 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   }
 
   function requestCancel() {
+    if (!deviceRecoveryChecked) return;
+    if (busy && recoveredDeviceCaptureRef.current) { setMessage('Please wait for the captured audio to finish opening.'); return; }
+    if (recoveredDeviceCaptureRef.current) { leaveRecoveredCapture(); return; }
     if (deviceCaptureRef.current) { confirmDiscardDeviceCapture(); return; }
     if (permissionPendingRef.current) {
       controller.current?.abort(); permissionPendingRef.current = false; setBusy(false);
@@ -633,6 +734,9 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   }
 
   function goBack() {
+    if (!deviceRecoveryChecked) return;
+    if (busy && recoveredDeviceCaptureRef.current) { setMessage('Please wait for the captured audio to finish opening.'); return; }
+    if (recoveredDeviceCaptureRef.current) { leaveRecoveredCapture(); return; }
     if (deviceCaptureRef.current) { confirmDiscardDeviceCapture(); return; }
     if (permissionPendingRef.current) { requestCancel(); return; }
     if (recorderRef.current) { confirmDiscardRecording(); return; }
@@ -641,6 +745,16 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
     else if (step === 'test') adjustTrim();
     else if (step === 'trim') { resetTrimPreview(); setStep('source'); }
     else requestCancel();
+  }
+
+  function leaveRecoveredCapture() {
+    deviceCaptureRef.current = null;
+    recoveredDeviceCaptureRef.current = false;
+    setDeviceStatus(null);
+    if (sourceRef.current) {
+      setStep('source');
+      setMessage('The completed device recording is kept for later. Your current draft is ready.');
+    } else onCancel();
   }
 
   function adjustTrim() {
@@ -805,6 +919,8 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const steps: Array<{ id: Step; label: string }> = [{ id: 'source', label: 'Source' }, { id: 'trim', label: 'Trim' }, { id: 'details', label: 'Details' }];
   const activeIndex = steps.findIndex((item) => item.id === step);
   const deviceActive = Boolean(deviceStatus && ['requesting-permission', 'preparing', 'recording', 'stopping', 'ready'].includes(deviceStatus.state));
+  const activeStepColor = contrastForeground(theme.primary);
+  const recordingHintColor = textColorForBackground(theme.muted, theme.text, [theme.surface]);
   const previewColors = padGradientStops(draftColorIndex ?? 15);
   const previewClip: LocalClip | null = source && render ? {
     id: source.id, title: name.trim() || source.title, durationMs: Math.round(render.durationMs), createdAt: '', extension: 'wav',
@@ -821,14 +937,14 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
         {steps.slice(1).map((item, index) => <View key={item.id} style={[styles.connector, { backgroundColor: activeIndex > index ? theme.primary : theme.border }]} />)}
       </View>
       {steps.map((item, index) => <View key={item.id} style={styles.progressItem}>
-        <View style={[styles.progressDot, { backgroundColor: index <= activeIndex ? theme.primary : theme.raised, borderColor: index <= activeIndex ? theme.primary : theme.border }]}>{index < activeIndex ? <Icon name="check" size={16} color="#fff" /> : <Text style={{ color: index === activeIndex ? '#fff' : theme.muted, fontSize: 12, fontWeight: '800' }}>{index + 1}</Text>}</View>
+        <View style={[styles.progressDot, { backgroundColor: index <= activeIndex ? theme.primary : theme.raised, borderColor: index <= activeIndex ? theme.primary : theme.border }]}>{index < activeIndex ? <Icon name="check" size={16} color={activeStepColor} /> : <Text style={{ color: index === activeIndex ? activeStepColor : theme.muted, fontSize: 12, fontWeight: '800' }}>{index + 1}</Text>}</View>
         <Text numberOfLines={2} style={{ color: index === activeIndex ? theme.focus : theme.muted, fontSize: 11, fontWeight: index === activeIndex ? '800' : '500', textAlign: 'center', flexShrink: 1 }}>{item.label}</Text>
       </View>)}
     </View> : null}
     <ScrollView ref={scrollRef} style={styles.scroll} onLayout={keyboardReveal.onViewportLayout} onScroll={keyboardReveal.onScroll} scrollEventThrottle={16} contentContainerStyle={step === 'test' ? [styles.testContent, { paddingTop: 28 }] : step === 'trim' ? styles.trimContent : step === 'details' ? styles.detailsContent : styles.content} keyboardShouldPersistTaps="handled">
       {step === 'source' ? <View style={styles.sourceScreen}>
-        {!recording && !recordingStopped && !deviceActive ? <>
-          <AddSoundSources variant="flow" theme={theme} onSelect={(action) => action === 'file' ? void chooseSource() : void requestRecordingAction(action)} disabled={busy} />
+        {!recording && !recordingStopped && !deviceActive && !deviceCaptureIssue ? <>
+          <AddSoundSources variant="flow" theme={theme} onSelect={(action) => action === 'file' ? void chooseSource() : void requestRecordingAction(action)} disabled={busy || !deviceRecoveryChecked} />
           {source ? <Panel theme={theme} style={styles.currentDraft}>
             <Text style={{ color: theme.text, fontWeight: '800' }}>Current draft</Text><Text style={{ color: theme.muted }} numberOfLines={1}>{source.title} · {formatTime(source.durationMs)}</Text>
             <ActionButton label="Continue editing this draft" onPress={() => { setStep('trim'); setMessage(''); }} theme={theme} variant="primary" disabled={busy} />
@@ -836,17 +952,25 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
         </> : null}
         {recording || recordingStopped ? <Panel theme={theme} style={styles.recordingPanel}>
           <View style={styles.recordingHeadline}><View style={styles.recordingDot} /><Text style={{ color: theme.text, fontWeight: '800', fontSize: 18 }}>{recordingStopped ? 'Recording stopped' : 'Recording a sound'}</Text></View>
-          <Text accessibilityLiveRegion="polite" style={{ color: theme.text, fontSize: 34, fontVariant: ['tabular-nums'], fontWeight: '800' }}>{formatTime(recordingElapsedMs)}</Text>
+          <Text style={{ color: theme.text, fontSize: 34, fontVariant: ['tabular-nums'], fontWeight: '800' }}>{formatTime(recordingElapsedMs)}</Text>
           <Text style={{ color: theme.muted }}>{recordingStopped ? 'The recording reached the 60-second limit.' : 'Keep this screen open. Recording stops if you leave the app.'}</Text>
           <ActionButton label={recordingStopped ? 'Use recording' : 'Stop recording'} icon={recordingStopped ? undefined : '■'} onPress={() => void stopRecording()} theme={theme} variant="recording" disabled={busy} />
           <ActionButton label="Discard" onPress={confirmDiscardRecording} theme={theme} variant="quiet" />
         </Panel> : null}
-        {deviceActive ? <Panel theme={theme} style={styles.recordingPanel}>
-          <View style={styles.recordingHeadline}><View style={styles.recordingDot} /><Text style={{ color: theme.text, fontWeight: '800', fontSize: 18 }}>{deviceStatus?.state === 'ready' || deviceStatus?.state === 'stopping' ? 'Finishing device audio' : deviceStatus?.state === 'requesting-permission' ? 'Waiting for Android consent' : 'Recording device audio'}</Text></View>
-          <Text accessibilityLiveRegion="polite" style={{ color: theme.text, fontSize: 34, fontVariant: ['tabular-nums'], fontWeight: '800' }}>{formatTime(deviceStatus?.elapsedMs ?? 0)}</Text>
-          <Text style={{ color: theme.muted, textAlign: 'center' }}>{deviceStatus?.state === 'requesting-permission' ? 'Complete or cancel the Android permission and capture prompts. Your session will stay active while those prompts are shown.' : 'Switch to an app that permits playback capture. Android requires audio permission and shows an ongoing notification with Stop. Some apps limit capture.'}</Text>
+        {deviceCaptureIssue ? <Panel theme={theme} style={styles.recordingPanel}>
+          <Text style={{ color: theme.text, fontWeight: '800', fontSize: 18, textAlign: 'center' }}>{deviceCaptureIssue.kind === 'no-audio' ? 'No audio captured' : deviceStatus?.state === 'ready' && deviceStatus.result ? 'Could not open captured audio' : 'Device audio unavailable'}</Text>
+          <Text accessibilityLiveRegion="polite" style={{ color: recordingHintColor, textAlign: 'center', lineHeight: 21 }}>{deviceCaptureIssue.message}</Text>
+          {deviceCaptureIssue.canRetryOpening ? <ActionButton label="Retry opening captured audio" onPress={retryOpeningDeviceCapture} theme={theme} variant="primary" disabled={busy} /> : null}
+          <ActionButton label="Try again" onPress={() => void tryAgainDeviceCapture()} theme={theme} variant={deviceCaptureIssue.canRetryOpening ? 'secondary' : 'primary'} disabled={busy} />
+          <ActionButton label="Choose another source" onPress={() => void chooseAnotherDeviceSource()} theme={theme} variant="quiet" disabled={busy} />
+        </Panel> : null}
+        {deviceActive && !deviceCaptureIssue ? <Panel theme={theme} style={styles.recordingPanel}>
+          <View style={styles.recordingHeadline}><View style={styles.recordingDot} /><Text style={{ color: theme.text, fontWeight: '800', fontSize: 18 }}>{deviceStatus?.state === 'ready' ? 'Completed device recording' : busy || deviceStatus?.state === 'stopping' ? 'Finishing device audio' : deviceStatus?.state === 'requesting-permission' ? 'Waiting for Android consent' : 'Recording device audio'}</Text></View>
+          <Text style={{ color: theme.text, fontSize: 34, fontVariant: ['tabular-nums'], fontWeight: '800' }}>{formatTime(deviceStatus?.state === 'ready' ? deviceStatus.result?.durationMs ?? deviceStatus.elapsedMs : deviceStatus?.elapsedMs ?? 0)}</Text>
+          {deviceStatus?.state === 'recording' && deviceStatus.audioDetected !== undefined ? <Text style={{ color: theme.text, fontWeight: '800', textAlign: 'center' }}>{deviceStatus.audioDetected ? 'Audio detected' : 'Waiting for audio'}</Text> : null}
+          <Text style={{ color: recordingHintColor, textAlign: 'center' }}>{deviceStatus?.state === 'requesting-permission' ? 'Complete or cancel the Android recording prompts.' : deviceStatus?.state === 'recording' ? 'Play sound in another app that allows recording. Stimmyz cannot record itself.' : deviceStatus?.state === 'ready' ? 'Review and save this temporary recording within 24 hours of capture.' : deviceStatus?.state === 'preparing' ? 'Preparing to record…' : 'Finalizing your captured audio.'}</Text>
           {deviceStatus?.state === 'ready' ? <ActionButton label="Review captured audio" onPress={() => { const capture = deviceCaptureRef.current; if (capture) void finishDeviceCapture(capture, undefined, true); }} theme={theme} variant="primary" disabled={busy} /> : <ActionButton label={busy ? 'Finishing…' : 'Stop device audio'} icon="■" onPress={() => void stopDeviceCapture()} theme={theme} variant="recording" disabled={busy || deviceStatus?.state === 'requesting-permission'} />}
-          <ActionButton label="Discard" onPress={confirmDiscardDeviceCapture} theme={theme} variant="quiet" disabled={busy} />
+          <ActionButton label={deviceStatus?.state === 'ready' ? 'Discard captured audio' : 'Discard recording'} onPress={() => confirmDiscardDeviceCapture()} theme={theme} variant="quiet" disabled={busy} />
         </Panel> : null}
       </View> : null}
 

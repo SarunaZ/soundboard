@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import type { BoardCollection } from '../data/boards';
 import type { LocalClip } from '../data/library';
 import { ActionButton, Panel } from './controls';
 import { Icon } from './Icons';
 import { iconChoices, type Theme } from './theme';
-import { contrastForeground } from './contrast';
+import { contrastForeground, mixHex, textColorForBackground } from './contrast';
 import { PadGradient } from './PadGradient';
 import { formatTime } from './Waveform';
 import { pickGalleryArtwork } from './ArtworkPicker';
@@ -15,18 +15,7 @@ import { formatLibraryCount } from './libraryCount';
 
 type SortMode = 'az' | 'newest' | 'duration';
 const sortLabels: Record<SortMode, string> = { az: 'A–Z', newest: 'Newest', duration: 'Duration' };
-
-function mixHex(foreground: string, background: string, foregroundWeight: number): string {
-  const foregroundRgb = foreground.match(/^#([0-9a-f]{6})$/i)?.[1];
-  const backgroundRgb = background.match(/^#([0-9a-f]{6})$/i)?.[1];
-  if (!foregroundRgb || !backgroundRgb) return background;
-  const channels = [0, 2, 4].map((offset) => {
-    const front = parseInt(foregroundRgb.slice(offset, offset + 2), 16);
-    const back = parseInt(backgroundRgb.slice(offset, offset + 2), 16);
-    return Math.round(back + (front - back) * foregroundWeight).toString(16).padStart(2, '0');
-  });
-  return `#${channels.join('')}`;
-}
+const LibraryRowSeparator = () => <View style={{ height: 8 }} />;
 
 export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, onPlay, onRename, onDelete, onChangeArtwork, onAddToBoard, onAssignToTarget, onImportSoundbites, onPlaybackOptions, onOpenPro, pickerMode = false, isPro = false, onPickClip, onClosePicker }: {
   theme: Theme; clips: LocalClip[]; boards: BoardCollection; onPlay: (clip: LocalClip) => void;
@@ -136,27 +125,35 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
 
   return <View style={styles.root}>
     {pickerMode ? <View style={styles.modalHeading}><Text style={{ color: theme.text, fontSize: 20, fontWeight: '800', flex: 1 }}>Choose a sound</Text><Pressable onPress={onClosePicker} accessibilityRole="button" accessibilityLabel="Close sound picker" style={styles.pickerHeaderClose}><Icon name="close" size={22} color={theme.text} /></Pressable></View> : null}
-    <ScrollView style={styles.libraryScroll} contentContainerStyle={styles.libraryContent} keyboardShouldPersistTaps="handled">
-    <View style={styles.searchRow}>
-      <View style={[styles.searchWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}><Icon name="search" size={22} color={theme.muted} /><TextInput value={query} onChangeText={setQuery} placeholder="Search sounds..." placeholderTextColor={theme.muted}
-        accessibilityLabel="Search library" returnKeyType="search" selectionColor={theme.focus} style={[styles.search, { color: theme.text }]} /></View>
-      <Pressable onPress={() => setSortMenu(true)} accessibilityRole="button" accessibilityLabel={`Sort library sounds, currently ${sortLabels[sort]}`} accessibilityHint="Choose A to Z, Newest, or Duration"
-        style={[styles.sortButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
-        <Icon name="sort" size={22} color={theme.muted} />
-      </Pressable>
-    </View>
-    {!pickerMode ? <View style={[styles.proCountRow, { borderColor: theme.border }]}>
-      <Text style={[styles.proCountText, { color: theme.muted }]}>{isPro ? 'Library · Unlimited' : `Library · ${formatLibraryCount(clips.length, false)}`}</Text>
-      {onOpenPro ? <Pressable onPress={onOpenPro} accessibilityRole="button" accessibilityLabel={isPro ? 'View Pro benefits' : 'Get Stimmyz Pro'} style={[styles.proCountButton, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={{ color: theme.accent, fontSize: 10, fontWeight: '900' }}>{isPro ? 'Pro active' : '✦ Get Pro'}</Text></Pressable> : null}
-    </View> : <Text style={[styles.count, { color: theme.muted, lineHeight: 16 * fontScale }]}>{formatLibraryCount(clips.length, isPro)}</Text>}
-    <View style={styles.list}>
-      {filtered.length ? filtered.map((clip) => <Panel key={clip.id} theme={theme} style={pickerMode ? styles.pickerRow : styles.row}>
+    <FlatList style={styles.libraryScroll} contentContainerStyle={styles.libraryContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      data={filtered} keyExtractor={(clip) => clip.id} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} removeClippedSubviews
+      ItemSeparatorComponent={LibraryRowSeparator}
+      ListHeaderComponent={
+        <>
+          <View style={styles.searchRow}>
+            <View style={[styles.searchWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Icon name="search" size={22} color={theme.muted} />
+              <TextInput value={query} onChangeText={setQuery} placeholder="Search sounds..." placeholderTextColor={theme.muted}
+                accessibilityLabel="Search library" returnKeyType="search" selectionColor={theme.focus} style={[styles.search, { color: theme.text }]} />
+            </View>
+            <Pressable onPress={() => setSortMenu(true)} accessibilityRole="button" accessibilityLabel={`Sort library sounds, currently ${sortLabels[sort]}`} accessibilityHint="Choose A to Z, Newest, or Duration"
+              style={[styles.sortButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
+              <Icon name="sort" size={22} color={theme.muted} />
+            </Pressable>
+          </View>
+          {!pickerMode ? <View style={[styles.proCountRow, { borderColor: theme.border }]}>
+            <Text style={[styles.proCountText, { color: textColorForBackground(theme.muted, theme.text, [theme.background]) }]}>{isPro ? 'Library · Unlimited' : `Library · ${formatLibraryCount(clips.length, false)}`}</Text>
+            {onOpenPro ? <Pressable onPress={onOpenPro} accessibilityRole="button" accessibilityLabel={isPro ? 'View Pro benefits' : 'Get Stimmyz Pro'} style={[styles.proCountButton, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.surface]), fontSize: 10, fontWeight: '900' }}>{isPro ? 'Pro active' : '✦ Get Pro'}</Text></Pressable> : null}
+          </View> : <Text style={[styles.count, { color: textColorForBackground(theme.muted, theme.text, [theme.background]), lineHeight: 16 * fontScale }]}>{formatLibraryCount(clips.length, isPro)}</Text>}
+        </>
+      }
+      renderItem={({ item: clip }) => <Panel theme={theme} style={pickerMode ? styles.pickerRow : styles.row}>
         <View style={[styles.preview, pickerMode && styles.pickerPreview, { backgroundColor: clip.color || theme.primary }]}>
           {clip.colorEnd ? <PadGradient colors={[clip.color || theme.primary, clip.colorEnd]} style={StyleSheet.absoluteFill} /> : null}
           {clip.artworkUri && !failedArtworkUris.has(clip.artworkUri) ? <Image source={{ uri: clip.artworkUri }} onError={() => setFailedArtworkUris((current) => new Set(current).add(clip.artworkUri!))} resizeMode="cover" style={StyleSheet.absoluteFill} /> : <Text style={{ color: contrastForeground(clip.color || theme.primary), fontSize: 20, fontWeight: '800' }}>{clip.missing ? '!' : iconChoices.find((item) => item.id === clip.icon)?.glyph ?? '▶'}</Text>}
         </View>
         <View style={styles.details}><Text numberOfLines={1} style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>{clip.title}</Text>
-          <Text style={{ color: theme.muted, marginTop: 7, fontSize: 11 }}>{formatTime(clip.durationMs)} · {clip.missing ? 'File unavailable' : 'Saved offline'}</Text></View>
+          <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.surface]), marginTop: 7, fontSize: 11 }}>{formatTime(clip.durationMs)} · {clip.missing ? 'File unavailable' : 'Saved offline'}</Text></View>
         {pickerMode ? <View style={styles.pickerActions}>
           <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Preview ${clip.title}`} disabled={clip.missing} style={[styles.playButton, styles.pickerPlayButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14), opacity: clip.missing ? 0.45 : 1 }]}><Icon name="play" size={19} color={theme.accent} /></Pressable>
           <Pressable onPress={() => !clip.missing && onPickClip?.(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Add ${clip.title} to this pad`} disabled={clip.missing} style={[styles.pickButton, styles.pickerAddButton, { backgroundColor: theme.accent, opacity: clip.missing ? 0.45 : 1 }]}><Text style={{ color: contrastForeground(theme.accent), fontSize: 12, fontWeight: '800' }}>Add</Text></Pressable>
@@ -164,15 +161,15 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
           <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Play ${clip.title}`} disabled={clip.missing} style={[styles.playButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14) }]}><Icon name="play" size={19} color={theme.accent} /></Pressable>
           <Pressable ref={(node) => { if (node) menuButtonRefs.current.set(clip.id, node); else menuButtonRefs.current.delete(clip.id); }} onPress={() => showActions(clip)} accessibilityRole="button" accessibilityLabel={`Options for ${clip.title}`} style={styles.menu}><Icon name="more" size={22} color={theme.accent} /></Pressable>
         </>}
-      </Panel>) : <Panel theme={theme} style={styles.empty}><Text style={{ color: theme.text, fontSize: 18, fontWeight: '800' }}>{query ? 'No matches' : 'Your Library is empty'}</Text>
-        <Text style={{ color: theme.muted, lineHeight: 21 }}>{query ? 'Try a different name.' : pickerMode ? 'Save a sound to your Library before assigning it.' : 'Record or import a sound to trim and save your first clip.'}</Text>
       </Panel>}
-    </View>
-    {!pickerMode && onImportSoundbites ? <View style={{ marginTop: 13, gap: 5 }}>
-      <ActionButton label={importing ? 'Importing soundbites…' : 'Import soundbites'} onPress={() => void importSoundbites()} theme={theme} variant="secondary" disabled={importing} />
-      <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 17 * fontScale }}>Select the exact Soundboard transfer folder. Audio, names and any saved board layouts are copied into this device’s private Library. Existing sounds and boards are kept.</Text>
-    </View> : null}
-    </ScrollView>
+      ListEmptyComponent={<Panel theme={theme} style={styles.empty}><Text style={{ color: theme.text, fontSize: 18, fontWeight: '800' }}>{query ? 'No matches' : 'Your Library is empty'}</Text>
+        <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.surface]), lineHeight: 21 }}>{query ? 'Try a different name.' : pickerMode ? 'Save a sound to your Library before assigning it.' : 'Record or import a sound to trim and save your first clip.'}</Text>
+      </Panel>}
+      ListFooterComponent={!pickerMode && onImportSoundbites ? <View style={{ marginTop: 13, gap: 5 }}>
+        <ActionButton label={importing ? 'Importing soundbites…' : 'Import soundbites'} onPress={() => void importSoundbites()} theme={theme} variant="secondary" disabled={importing} />
+        <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.background]), fontSize: 12, lineHeight: 17 * fontScale }}>Select the exact Soundboard transfer folder. Audio, names and any saved board layouts are copied into this device’s private Library. Existing sounds and boards are kept.</Text>
+      </View> : null}
+    />
 
     <Modal visible={sortMenu} transparent animationType="fade" onRequestClose={() => setSortMenu(false)}>
       <View style={styles.scrim}><Panel theme={theme} style={styles.sheet}>
@@ -248,7 +245,7 @@ function MenuItem({ label, icon, theme, onPress, disabled = false, destructive =
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, gap: 0 }, libraryScroll: { flex: 1 }, libraryContent: { paddingTop: 12, paddingBottom: 16 }, searchRow: { flexDirection: 'row', gap: 8, marginBottom: 13 }, searchWrap: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, search: { flex: 1, minHeight: 44, paddingHorizontal: 0, fontSize: 14 }, sortButton: { minHeight: 48, minWidth: 49, width: 49, height: 48, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }, count: { textAlign: 'right', fontSize: 12, lineHeight: 16, marginTop: -4, marginBottom: 16 }, proCountRow: { minHeight: 28, marginTop: -4, marginBottom: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, proCountText: { fontSize: 12, lineHeight: 16 }, proCountButton: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 5, alignItems: 'center', justifyContent: 'center' }, list: { gap: 8, paddingBottom: 16 }, row: { minHeight: 79, flexDirection: 'row', alignItems: 'center', padding: 10, gap: 11, borderRadius: 16 }, pickerRow: { minHeight: 108, flexDirection: 'row', alignItems: 'center', padding: 8, gap: 8, borderRadius: 14 }, preview: { width: 61, height: 61, borderRadius: 11, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, pickerPreview: { width: 44, height: 44, borderRadius: 9 }, details: { flex: 1, minWidth: 0 }, playButton: { width: 43, height: 43, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, pickerActions: { alignItems: 'center', gap: 4 }, pickerPlayButton: { width: 44, minHeight: 44, borderRadius: 11 }, pickerAddButton: { minWidth: 44, minHeight: 44, paddingHorizontal: 7 }, pickerHeaderClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, pickButton: { minWidth: 55, minHeight: 42, borderRadius: 12, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' }, menu: { width: 32, height: 48, alignItems: 'center', justifyContent: 'center' },
+  root: { flex: 1, gap: 0 }, libraryScroll: { flex: 1 }, libraryContent: { paddingTop: 12, paddingBottom: 16 }, searchRow: { flexDirection: 'row', gap: 8, marginBottom: 13 }, searchWrap: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, search: { flex: 1, minHeight: 44, paddingHorizontal: 0, fontSize: 14 }, sortButton: { minHeight: 48, minWidth: 49, width: 49, height: 48, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }, count: { textAlign: 'right', fontSize: 12, lineHeight: 16, marginTop: -4, marginBottom: 16 }, proCountRow: { minHeight: 28, marginTop: -4, marginBottom: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, proCountText: { fontSize: 12, lineHeight: 16 }, proCountButton: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 5, alignItems: 'center', justifyContent: 'center' }, row: { minHeight: 79, flexDirection: 'row', alignItems: 'center', padding: 10, gap: 11, borderRadius: 16 }, pickerRow: { minHeight: 108, flexDirection: 'row', alignItems: 'center', padding: 8, gap: 8, borderRadius: 14 }, preview: { width: 61, height: 61, borderRadius: 11, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, pickerPreview: { width: 44, height: 44, borderRadius: 9 }, details: { flex: 1, minWidth: 0 }, playButton: { width: 43, height: 43, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, pickerActions: { alignItems: 'center', gap: 4 }, pickerPlayButton: { width: 44, minHeight: 44, borderRadius: 11 }, pickerAddButton: { minWidth: 44, minHeight: 44, paddingHorizontal: 7 }, pickerHeaderClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, pickButton: { minWidth: 55, minHeight: 42, borderRadius: 12, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' }, menu: { width: 32, height: 48, alignItems: 'center', justifyContent: 'center' },
   empty: { alignItems: 'flex-start', gap: 12 }, scrim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(0,0,0,0.62)' }, sheet: { width: '100%', maxWidth: 480, maxHeight: '90%', alignSelf: 'center', gap: 16 }, dialog: { width: '100%', maxWidth: 380, maxHeight: '90%', alignSelf: 'center', gap: 16 }, boardChoiceScroll: { flexGrow: 0, flexShrink: 1 }, boardChoiceList: { gap: 16 }, modalHeading: { flexDirection: 'row', alignItems: 'center', gap: 8 }, nameInput: { minHeight: 50, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, fontSize: 16 }, optionStack: { gap: 10 }, menuModal: { flex: 1 }, clipMenu: { position: 'absolute', paddingVertical: 4, borderWidth: 1, borderRadius: 14, elevation: 14, shadowColor: '#000', shadowOpacity: 0.32, shadowRadius: 10, shadowOffset: { width: 0, height: 5 } }, menuItem: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
   importPanel: { width: '100%', maxWidth: 360, alignSelf: 'center', alignItems: 'center', gap: 16 }, importCancel: { minHeight: 46, minWidth: 150, paddingHorizontal: 18, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
 });

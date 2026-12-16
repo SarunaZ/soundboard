@@ -6,7 +6,7 @@ import { Icon } from './Icons';
 import type { Theme } from './theme';
 import type { BillingSnapshot } from '../monetization/playBilling';
 import type { EntitlementState } from '../monetization/entitlements';
-import { contrastRatio } from './contrast';
+import { contrastRatio, mixHex } from './contrast';
 
 const benefits = [
   ['board', 'Unlimited pad placements', 'Keep every perfect reaction ready.'],
@@ -14,16 +14,6 @@ const benefits = [
   ['music', 'Per-sound volume & boost', 'Balance clips independently.'],
   ['repeat', 'Repeat & loop playback', 'Set clips to play more than once.'],
 ] as const;
-
-function mixHex(foreground: string, background: string, foregroundWeight: number): string {
-  const front = foreground.match(/^#([\da-f]{6})$/i)?.[1];
-  const back = background.match(/^#([\da-f]{6})$/i)?.[1];
-  if (!front || !back) return background;
-  return `#${[0, 2, 4].map((offset) => Math.round(
-    parseInt(back.slice(offset, offset + 2), 16) * (1 - foregroundWeight)
-      + parseInt(front.slice(offset, offset + 2), 16) * foregroundWeight,
-  ).toString(16).padStart(2, '0')).join('')}`;
-}
 
 function colorToward(from: string, to: string, amount: number): string {
   return mixHex(to, from, amount);

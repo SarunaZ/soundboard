@@ -39,6 +39,40 @@ test('Pro action foreground and privacy copy meet 4.5:1 on all nine themes', asy
   }
 });
 
+test('shared hex blending preserves the existing UI blend results', async () => {
+  const { mixHex } = await import('./contrast.ts');
+  assert.equal(mixHex('#123456', '#abcdef', 0.14), '#96b8da');
+  assert.equal(mixHex('invalid', '#abcdef', 0.5), '#abcdef');
+});
+
+test('onboarding secondary copy and primary action stay readable in every theme', async () => {
+  const { contrastForeground, textColorForBackground } = await import('./contrast.ts');
+  const palettes = readActualPalettes();
+  for (const theme of palettes) {
+    assert.ok(ratio(textColorForBackground(theme.muted, theme.text, [theme.background]), theme.background) >= 4.5, `${theme.name} onboarding secondary copy`);
+    assert.ok(ratio(contrastForeground(theme.accent), theme.accent) >= 4.5, `${theme.name} onboarding action`);
+  }
+});
+
+test('Library metadata, empty copy, counts and Pro labels meet small-text contrast on their rendered surfaces', async () => {
+  const { textColorForBackground } = await import('./contrast.ts');
+  const palettes = readActualPalettes();
+  for (const theme of palettes) {
+    const checks = [
+      ['row metadata', theme.muted, theme.surface],
+      ['empty-state detail', theme.muted, theme.surface],
+      ['Pro button label', theme.accent, theme.surface],
+      ['Library count', theme.muted, theme.background],
+      ['Pro count label', theme.muted, theme.background],
+      ['transfer footer', theme.muted, theme.background],
+    ];
+    for (const [label, preferred, surface] of checks) {
+      const color = textColorForBackground(preferred, theme.text, [surface]);
+      assert.ok(ratio(color, surface) >= 4.5, `${theme.name} Library ${label}: ${color} on ${surface}`);
+    }
+  }
+});
+
 test('small Pro copy uses theme colors that meet 4.5:1 on actual Pro surfaces across all nine themes', async () => {
   const { textColorForBackground } = await import('./contrast.ts');
   const palettes = readActualPalettes();

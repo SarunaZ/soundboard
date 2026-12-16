@@ -152,7 +152,8 @@ internal class DeviceAudioCaptureService : Service() {
         if (count > 0) wav.write(samples, count)
         if (stopping.get() || sessionId != ownerSession) return
         val elapsed = SystemClock.elapsedRealtime() - startedAt
-        if (!stopping.get() && sessionId == ownerSession) CaptureStatus.transition(this, ownerSession, setOf("recording"), mapOf("elapsedMs" to elapsed))
+        if (!stopping.get() && sessionId == ownerSession) CaptureStatus.transition(this, ownerSession, setOf("recording"), mapOf(
+          "elapsedMs" to elapsed, "audioDetected" to (wav.peak > 0.0)))
         val maxFrames = wav.sampleRate * MAX_CAPTURE_DURATION_MS / 1_000
         if (elapsed >= MAX_CAPTURE_DURATION_MS || wav.frames >= maxFrames || wav.frames * 2 + 44 >= 32L * 1024 * 1024) {
           finish(false, if (elapsed >= MAX_CAPTURE_DURATION_MS || wav.frames >= maxFrames) "duration-limit" else "size-limit")

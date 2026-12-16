@@ -1,5 +1,6 @@
-/** QA/draft acknowledgment only. This deliberately cannot satisfy a future published-terms version. */
-export const RECORDING_RIGHTS_VERSION = 'qa-draft-2026-11-04';
+/** Local recording-rights acknowledgment, distinct from any future published-terms acceptance. */
+export const RECORDING_RIGHTS_VERSION = 'recording-rights-ack-1';
+const LEGACY_RECORDING_RIGHTS_VERSION = 'qa-draft-2026-11-04';
 
 export interface RecordingRightsStorage {
   readAcknowledgment(): Promise<unknown | null>;
@@ -21,7 +22,9 @@ export interface RecordingRightsFileSystem {
 export function hasRecordingRightsAcknowledgment(value: unknown, version = RECORDING_RIGHTS_VERSION): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  return Object.keys(record).length === 2 && record.version === version && record.acknowledged === true;
+  // Only this reminder may reuse the old marker. A future terms revision must prompt again.
+  const versionMatches = record.version === version || (version === 'recording-rights-ack-1' && record.version === LEGACY_RECORDING_RIGHTS_VERSION);
+  return Object.keys(record).length === 2 && versionMatches && record.acknowledged === true;
 }
 
 /** Kept outside backup data and written atomically. Read/write errors propagate so callers fail closed. */

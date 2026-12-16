@@ -3,18 +3,9 @@ import { isDeviceAudioCaptureSupported } from '../media/deviceAudioCapture';
 import { ActionButton, GradientFill } from './controls';
 import { Icon } from './Icons';
 import type { Theme } from './theme';
+import { mixHex } from './contrast';
 
 export type AddSoundAction = 'file' | 'record' | 'device-audio';
-
-function mixHex(foreground: string, background: string, amount: number): string {
-  const front = foreground.match(/^#([\da-f]{6})$/i)?.[1];
-  const back = background.match(/^#([\da-f]{6})$/i)?.[1];
-  if (!front || !back) return foreground;
-  return `#${[0, 2, 4].map((offset) => Math.round(
-    parseInt(back.slice(offset, offset + 2), 16) * (1 - amount)
-      + parseInt(front.slice(offset, offset + 2), 16) * amount,
-  ).toString(16).padStart(2, '0')).join('')}`;
-}
 
 /** Shared source chooser for import-first entry points across the Play app. */
 export function AddSoundSources({ theme, onSelect, disabled = false, variant = 'editor' }: {

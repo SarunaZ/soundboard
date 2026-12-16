@@ -10,6 +10,8 @@ internal object CaptureStatus {
   private const val KEY = "status"
   private const val OWNER = "owner"
   private const val CANCEL = "cancelRequested"
+  private const val READY_AT = "readyAtMs"
+  private const val READY_TTL_MS = 24L * 60 * 60 * 1000
   private val lock = Any()
   private val processToken = java.util.UUID.randomUUID().toString()
   private val states = setOf("idle", "requesting-permission", "preparing", "recording", "stopping", "ready", "failed", "cancelled")
@@ -53,7 +55,7 @@ internal object CaptureStatus {
     val cancelled = prefs.getBoolean(CANCEL, false)
     val finalValues = if (cancelled) mapOf("state" to "cancelled", "result" to null, "error" to null, "stopReason" to "cancelled") else values
     val merged = old.toMutableMap().apply { putAll(finalValues) }
-    persist(context, merged)
+    persist(context, merged, System.currentTimeMillis().takeIf { finalValues["state"] == "ready" })
     prefs.edit().putBoolean(CANCEL, false).apply()
     merged
   }
@@ -90,7 +92,7 @@ internal object CaptureStatus {
     value["sessionId"] == sessionId && value["state"] == state
   }
 
-  fun idle() = mapOf("sessionId" to null, "state" to "idle", "elapsedMs" to 0L, "error" to null, "result" to null, "stopReason" to null)
+  fun idle() = mapOf("sessionId" to null, "state" to "idle", "elapsedMs" to 0L, "audioDetected" to false, "error" to null, "result" to null, "stopReason" to null)
 
   fun newRecording(context: Context, sessionId: String): File {
     val directory = File(context.cacheDir, "device-audio-capture").apply { mkdirs() }
@@ -126,17 +128,31 @@ internal object CaptureStatus {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val oldOwner = prefs.getString(OWNER, null)
     val current = decode(context)
-    if (oldOwner != null && oldOwner != processToken) {
+    if (current["state"] == "ready" && (!isValidReady(context, current) || isExpiredReady(context))) {
+      runCatching { deleteResult(context, current) }
+      persist(context, idle())
+    } else if (oldOwner != null && oldOwner != processToken) {
       if (current["state"] in activeStates) {
         deleteOwnedFile(context, current["sessionId"] as? String)
         persist(context, current.toMutableMap().apply {
           put("state", "failed"); put("error", "Capture ended when Stimmyz closed"); put("result", null); put("stopReason", "process-ended")
         })
-      } else if (current["state"] == "ready") {
-        deleteResult(context, current)
-        persist(context, idle())
       }
     }
+  }
+
+  private fun isExpiredReady(context: Context): Boolean {
+    val readyAt = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(READY_AT, 0L)
+    return readyAt <= 0L || System.currentTimeMillis() - readyAt > READY_TTL_MS
+  }
+
+  private fun isValidReady(context: Context, status: Map<String, Any?>): Boolean {
+    return runCatching {
+      val uri = (status["result"] as? Map<*, *>)?.get("uri") as? String ?: return false
+      val file = File(Uri.parse(uri).path ?: return false).canonicalFile
+      val directory = File(context.cacheDir, "device-audio-capture").canonicalFile
+      file.parentFile == directory && file.name == "${status["sessionId"]}.wav" && file.isFile && file.length() in 45..(32L * 1024 * 1024)
+    }.getOrDefault(false)
   }
 
   private fun deleteOwnedFile(context: Context, sessionId: String?) {
@@ -146,11 +162,12 @@ internal object CaptureStatus {
     if (candidate.parentFile == directory) candidate.delete()
   }
 
-  private fun persist(context: Context, value: Map<String, Any?>) {
+  private fun persist(context: Context, value: Map<String, Any?>, readyAtMs: Long? = null) {
     val result = value["result"] as? Map<*, *>
     val json = JSONObject().apply {
       put("sessionId", value["sessionId"] ?: JSONObject.NULL); put("state", value["state"] ?: "idle")
       put("elapsedMs", value["elapsedMs"] ?: 0L); put("error", value["error"] ?: JSONObject.NULL)
+      put("audioDetected", value["audioDetected"] ?: false)
       put("stopReason", value["stopReason"] ?: JSONObject.NULL)
       if (result != null) put("result", JSONObject().apply {
         put("uri", result["uri"] ?: JSONObject.NULL); put("durationMs", result["durationMs"] ?: 0L)
@@ -159,7 +176,11 @@ internal object CaptureStatus {
         put("rms", result["rms"] ?: 0.0); put("quiet", result["quiet"] ?: false)
       }) else put("result", JSONObject.NULL)
     }
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).putString(OWNER, processToken).apply()
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val editor = prefs.edit().putString(KEY, json.toString()).putString(OWNER, processToken)
+    if (readyAtMs != null) editor.putLong(READY_AT, readyAtMs)
+    else if (value["state"] != "ready") editor.remove(READY_AT)
+    if (readyAtMs != null) editor.commit() else editor.apply()
   }
 
   private fun decode(context: Context): Map<String, Any?> {
@@ -174,7 +195,8 @@ internal object CaptureStatus {
       }
       val state = json.optString("state", "idle").takeIf(states::contains) ?: "failed"
       mapOf("sessionId" to json.nullableString("sessionId"), "state" to state,
-        "elapsedMs" to json.optLong("elapsedMs"), "error" to json.nullableString("error"),
+        "elapsedMs" to json.optLong("elapsedMs"), "audioDetected" to json.optBoolean("audioDetected", false),
+        "error" to json.nullableString("error"),
         "result" to result, "stopReason" to json.nullableString("stopReason"))
     } catch (_: Exception) { idle() }
   }
