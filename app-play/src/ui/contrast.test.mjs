@@ -8,12 +8,14 @@ function readActualPalettes() {
   const path = new URL('./theme.ts', import.meta.url);
   const source = readFileSync(path, 'utf8')
     .replace("import { useColorScheme } from 'react-native';", '')
+    .replace("import { contrastRatio, mixHex, textColorForBackground } from './contrast';", '')
     .replace("export { contrastForeground } from './contrast';", '')
     .replaceAll('export const ', 'const ')
     .replaceAll('export function ', 'function ');
   const javascript = stripTypeScriptTypes(source, { mode: 'strip' });
   const context = { useColorScheme: () => null };
-  runInNewContext(`${javascript}\nglobalThis.actualThemes = themes;`, context);
+  const contrastSource = stripTypeScriptTypes(readFileSync(new URL('./contrast.ts', import.meta.url), 'utf8').replaceAll('export function ', 'function '), { mode: 'strip' });
+  runInNewContext(`${contrastSource}\n${javascript}\nglobalThis.actualThemes = themes;`, context);
   return Object.values(context.actualThemes);
 }
 
@@ -99,4 +101,23 @@ test('small Pro copy uses theme colors that meet 4.5:1 on actual Pro surfaces ac
         `${theme.name} ${label} should retain an accessible preferred color or fall back to theme text`);
     }
   }
+});
+
+
+test('prototype action pairing and shared muted/accent ink meet contrast across all actual surfaces', async () => {
+  const { contrastRatio } = await import('./contrast.ts');
+  for (const theme of readActualPalettes()) {
+    assert.ok(contrastRatio(theme.accentInk, theme.actionFill) >= 4.5, theme.name + ' primary action');
+    for (const surface of [theme.background, theme.surface, theme.raised, theme.navSurface]) {
+      assert.ok(contrastRatio(theme.muted, surface) >= 4.6, theme.name + ' muted on ' + surface);
+      assert.ok(contrastRatio(theme.accentText, surface) >= 4.5, theme.name + ' accent on ' + surface);
+    }
+  }
+});
+
+test('Vanilla matches the measured prototype colors', () => {
+  const vanilla = readActualPalettes().find(theme => theme.name === 'Vanilla');
+  assert.equal(vanilla.muted.toLowerCase(), '#6c6471');
+  assert.equal(vanilla.actionFill.toLowerCase(), '#7340dc');
+  assert.equal(vanilla.accentText, vanilla.text);
 });

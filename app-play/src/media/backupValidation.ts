@@ -33,10 +33,10 @@ export interface PlayBackupManifest {
 const extensions = new Set<BackupExtension>(['mp3', 'm4a', 'wav', 'aac']);
 
 export function parsePlayBackupManifest(value: unknown): PlayBackupManifest {
-  if (!value || typeof value !== 'object') throw new Error('The selected folder does not contain a valid Play backup.');
+  if (!value || typeof value !== 'object') throw new Error('This ZIP does not contain a valid Stimmyz backup.');
   const raw = value as Record<string, unknown>;
   if (raw.format !== PLAY_BACKUP_FORMAT || raw.version !== PLAY_BACKUP_VERSION || !Array.isArray(raw.clips) || !Array.isArray(raw.files)) {
-    throw new Error('The selected folder does not contain a supported Play backup.');
+    throw new Error('This ZIP does not contain a supported Stimmyz backup.');
   }
   if (raw.clips.length > MAX_BACKUP_CLIPS || raw.files.length > MAX_BACKUP_FILES) throw new Error('This backup contains too many files.');
   const clips = parseClipCatalog({ version: 1, clips: raw.clips }).clips;

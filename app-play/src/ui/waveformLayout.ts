@@ -1,27 +1,29 @@
 export const MIN_RANGE_MS = 100;
 export const MAX_RANGE_MS = 60_000;
-export const HANDLE_WIDTH = 24;
+// 32dp grip and the 2dp outline on each side.
+export const HANDLE_WIDTH = 36;
 
-export function timelineWidth(trackWidth: number): number {
-  return Math.max(1, trackWidth - HANDLE_WIDTH);
+// The waveform and timestamps span the entire track. Only the visible grips
+// need an inset at the ends, so their size doesn't shift the selected audio.
+export function handleCenter(position: number, trackWidth: number): number {
+  const radius = Math.min(HANDLE_WIDTH, trackWidth) / 2;
+  return Math.max(radius, Math.min(trackWidth - radius, position));
 }
 
 export function timeToPosition(milliseconds: number, durationMs: number, trackWidth: number): number {
   if (durationMs <= 0) return 0;
-  const innerWidth = timelineWidth(trackWidth);
   const clamped = Math.max(0, Math.min(durationMs, milliseconds));
-  return HANDLE_WIDTH / 2 + clamped / durationMs * innerWidth;
+  return clamped / durationMs * trackWidth;
 }
 
 export function positionToTime(position: number, durationMs: number, trackWidth: number): number {
   if (durationMs <= 0) return 0;
-  const innerWidth = timelineWidth(trackWidth);
-  const fraction = Math.max(0, Math.min(1, (position - HANDLE_WIDTH / 2) / innerWidth));
+  const fraction = Math.max(0, Math.min(1, position / Math.max(1, trackWidth)));
   return Math.round(fraction * durationMs);
 }
 
 export function dragDeltaToTime(deltaX: number, durationMs: number, trackWidth: number): number {
-  return Math.round(deltaX / timelineWidth(trackWidth) * durationMs);
+  return Math.round(deltaX / Math.max(1, trackWidth) * durationMs);
 }
 
 export function clampStart(target: number, endMs: number, durationMs: number): number {

@@ -12,14 +12,14 @@ import { Icon } from './Icons';
 import { calculateBoardGrid, calculateBoardTileHeight } from './boardLayout';
 import { clampScrollOffset, edgeScrollStep, gridIndexAtPoint } from '../../../app-client/src/board/reorderGeometry';
 import { gridIndexToPadIndex, gridItemCountWithQuickAdd } from './quickAddGrid';
-import { appendTrailingFreePad, boardDistanceFromEnd, boardPageCountWithTrailingPad, boardPageSlice, boardSoundsPerPage, nextBoardBatchCount, shouldAutoLoadBoardSounds, trailingPadVisible } from './boardNavigation';
+import { appendTrailingFreePad, boardDistanceFromEnd, boardPageCount, boardPageCountWithTrailingPad, boardPageSlice, boardSoundsPerPage, nextBoardBatchCount, shouldAutoLoadBoardSounds, trailingPadVisible } from './boardNavigation';
 import { boardNeedsScrollRail, boardScrollRailGeometry, boardScrollRailOffset, boardScrollRailShouldLoadMore } from './boardScrollRail';
 import { boardRevealPlan } from './boardReveal';
 import type { Theme } from './theme';
 import { QuotaExceededError } from '../monetization/limits';
 import { FREE_LIMITS } from '../monetization/limits';
 import { isPro } from '../monetization/entitlements';
-import { contrastForeground } from './theme';
+import { candyShadows, contrastForeground } from './theme';
 import { textColorForBackground } from './contrast';
 import { PROTECTED_HOLD_MS, holdProgress, movedBeyondHoldThreshold, runBoardHold } from './boardHold';
 import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
@@ -132,9 +132,12 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     }
     return animation;
   };
-  const boardGap = windowWidth <= 365 ? 6 : 8;
+  const compact = windowWidth <= 365;
+  const boardGap = compact ? 6 : 8;
+  const shadows = candyShadows(theme);
   const layout = calculateBoardGrid(availableWidth, fontScale, boardGap, PixelRatio.get(), collection.boards.find((board) => board.id === collection.activeBoardId)?.grid === '3x4' ? 3 : 4);
   const tileHeight = calculateBoardTileHeight(layout.tileWidth, fontScale);
+  const narrowTile = layout.tileWidth < 74;
   const basePopupWidth = popup?.kind === 'quick' ? 204 : 176;
   const popupScale = fontScale > 1.2 && (popup?.kind === 'quick' || popup?.kind === 'pad') ? Math.min(fontScale, 1.5) : 1;
   const popupWidth = Math.min(basePopupWidth * popupScale, Math.max(0, windowWidth - insets.left - insets.right - 20));
@@ -185,7 +188,10 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   const pageCapacity = columns * 4;
   const ordinaryPerPage = boardSoundsPerPage(columns);
   const hasSearch = Boolean(search.trim());
-  const pageCount = hasSearch ? Math.max(1, Math.ceil(filteredPads.length / ordinaryPerPage)) : boardPageCountWithTrailingPad(filteredPads.length, columns);
+  // Only editing needs a separate page for an empty slot. Quick add is always available.
+  const pageCount = editing && !hasSearch
+    ? boardPageCountWithTrailingPad(filteredPads.length, columns)
+    : boardPageCount(filteredPads.length, columns);
   const displayPage = Math.min(Math.max(0, page), Math.max(0, pageCount - 1));
   const pageSounds = useMemo(() => active.navigation === 'pages'
     ? boardPageSlice(filteredPads, columns, displayPage)
@@ -251,7 +257,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
     setCharge(null);
   }, []);
 
-  const railScope = `${viewScope}:${active.navigation === 'pages' ? displayPage : 'scroll'}`;
+  const railScope = `${viewScope}:${Math.round(scrollMetrics.viewportHeight)}:${active.navigation === 'pages' ? displayPage : 'scroll'}`;
   const hasScrollRail = boardNeedsScrollRail({
     navigation: active.navigation,
     filteredSoundCount: filteredPads.length,
@@ -774,36 +780,30 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
   function popupRow(label: string, icon: 'controller' | 'check' | 'file' | 'mic' | 'library' | 'plus' | 'spark' | 'stop' | 'more' | 'pencil' | 'music' | 'close', onPress: () => void, disabled = false, selected = false) {
     return <Pressable key={label} onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled, selected }}
       style={({ pressed }) => [styles.popupRow, { backgroundColor: selected ? theme.raised : pressed ? theme.surface : 'transparent', opacity: disabled ? 0.45 : 1 }]}>
-      <Icon name={icon} size={17} color={selected ? theme.accent : theme.text} cutColor={theme.surfaceAlt} />
+      <Icon name={icon} size={17} color={selected ? theme.accent : theme.text} />
       <Text numberOfLines={1} style={[styles.popupLabel, { color: selected ? theme.accent : theme.text }]}>{label}</Text>
       {selected ? <Icon name="check" size={16} color={theme.accent} /> : null}
     </Pressable>;
   }
 
   return <View style={styles.root}>
-    {revealMessage ? <View accessibilityLiveRegion="polite" style={[styles.revealNotice, { backgroundColor: theme.surfaceAlt, borderColor: theme.accent }]}>
-      <Icon name="check" size={17} color={theme.accent} /><Text style={{ color: theme.text, fontWeight: '800', flex: 1 }}>{revealMessage}</Text>
-    </View> : null}
     <View style={styles.boardTitleRow}>
       <Text accessibilityRole="header" style={[styles.boardTitle, { color: theme.text }]}>Soundboard</Text>
-      <Text accessibilityLabel={isPro() ? 'Unlimited pads with Pro' : `${active.pads.filter((pad) => pad.clipId !== null).length} of ${FREE_LIMITS.padsPerBoard} pads`}
-        style={[styles.boardCapacity, { color: theme.accent, backgroundColor: theme.surface, borderColor: theme.border }]}>
-        {isPro() ? '✦ Pro' : `${active.pads.filter((pad) => pad.clipId !== null).length} / ${FREE_LIMITS.padsPerBoard} pads`}
-      </Text>
+      {revealMessage ? <Text accessibilityLiveRegion="polite" accessibilityLabel={revealMessage} numberOfLines={1} ellipsizeMode="middle" style={[styles.revealNotice, { color: theme.accentText }]}>{revealMessage}</Text> : null}
     </View>
-    <View style={styles.boardControls}>
-      <Pressable ref={boardButtonAnchor} onPress={openBoardSelector} accessibilityRole="button" accessibilityLabel={`Choose board, current board ${active.name}`} style={[styles.boardButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
-        <Icon name="controller" size={25} color={theme.accent} cutColor={theme.background} />
-        <Text numberOfLines={1} style={[styles.boardName, { color: theme.text }]}>{active.name}</Text><Icon name="chevron" size={18} color={theme.accent} />
+    <View style={[styles.boardControls, compact && { gap: 5 }]}>
+      <Pressable ref={boardButtonAnchor} onPress={openBoardSelector} accessibilityRole="button" accessibilityLabel={`Choose board, current board ${active.name}`} style={({ pressed }) => [styles.boardButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt, boxShadow: pressed ? shadows.pressed : shadows.control }, pressed && styles.pressed]}>
+        <Icon name="controller" size={25} color={theme.accent} />
+        <Text numberOfLines={1} style={[styles.boardName, { color: theme.text }]}>{active.name}</Text><Icon name="chevron" size={17} color={theme.text} />
       </Pressable>
-      <Pressable onPress={() => { if (editing) { cancelPadHold(); setSettingsOpen(false); cancelDrag(); setSelectedMovePadId(null); setEditing(false); } else { Keyboard.dismiss(); setSearch(''); setPopup(null); setEditing(true); setSettingsOpen(true); } }} accessibilityRole="button" accessibilityState={{ selected: editing }} accessibilityLabel={editing ? 'Done editing board' : 'Edit board'} style={[styles.editButton, { backgroundColor: 'transparent', borderColor: theme.accent }]}>
+      <Pressable onPress={() => { if (editing) { cancelPadHold(); setSettingsOpen(false); cancelDrag(); setSelectedMovePadId(null); setEditing(false); } else { Keyboard.dismiss(); setSearch(''); setPopup(null); setEditing(true); setSettingsOpen(true); } }} accessibilityRole="button" accessibilityState={{ selected: editing }} accessibilityLabel={editing ? 'Done editing board' : 'Edit board'} style={({ pressed }) => [styles.editButton, { width: compact ? 118 : 138, borderColor: theme.accent, boxShadow: pressed ? shadows.pressed : shadows.control }, pressed && styles.pressed]}>
         <Icon name="pencil" size={17} color={theme.accent} />
-        <Text accessible={false} numberOfLines={2} style={[styles.editButtonLabel, { color: theme.accent }]}>{editing ? 'Done editing' : 'Edit board'}</Text>
+        <Text accessible={false} numberOfLines={2} style={[styles.editButtonLabel, { color: theme.text }]}>{editing ? 'Done editing' : 'Edit board'}</Text>
       </Pressable>
     </View>
-    <View style={[styles.search, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+    <View style={[styles.search, { backgroundColor: theme.surface, borderColor: theme.border, boxShadow: 'inset 0 2px 4px #65388617' }]}>
       {editing ? <Pressable onPress={() => { cancelPadHold(); setSettingsOpen(true); }} accessibilityRole="button" accessibilityLabel={`Board settings for ${active.name}`} style={styles.settingsReopen}><Icon name="spark" size={17} color={theme.accent} /><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.background]), fontSize: 13, fontWeight: '700' }}>Board settings</Text></Pressable>
-        : <><Icon name="search" size={21} color={theme.muted} /><TextInput value={search} onChangeText={setSearch} placeholder="Search soundbites…" placeholderTextColor={theme.muted} accessibilityLabel="Search pads" returnKeyType="search" selectionColor={theme.focus} style={[styles.searchInput, { color: theme.text }]} /></>}
+        : <><Icon name="search" size={23} color={theme.muted} /><TextInput value={search} onChangeText={setSearch} placeholder="Search soundbites..." placeholderTextColor={theme.muted} accessibilityLabel="Search pads" returnKeyType="search" selectionColor={theme.focus} style={[styles.searchInput, { color: theme.text }]} /></>}
     </View>
     <View style={[styles.boardViewportRow, active.scrollbarSide === 'left' && { flexDirection: 'row-reverse' }]}>
     <View ref={viewportRef} collapsable={false} onLayout={measureViewport} {...pan.panHandlers} style={{ flex: 1 }}>
@@ -844,7 +844,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
         }, 100);
       }}
       getItemLayout={(_data, index) => ({ length: tileHeight + layout.gap, offset: (tileHeight + layout.gap) * index, index })}
-      contentContainerStyle={[styles.grid, { paddingBottom: 12 }]} keyboardShouldPersistTaps="handled" extraData={{ editing, selectedMovePadId, drag, playback, theme }}
+      contentContainerStyle={styles.grid} keyboardShouldPersistTaps="handled" extraData={{ editing, selectedMovePadId, drag, playback, theme }}
       onEndReached={() => maybeLoadMoreSounds(boardDistanceFromEnd(scroll.current.contentHeight, scroll.current.viewportHeight, scroll.current.offset), Math.max(120, scroll.current.viewportHeight * 0.6))}
       onEndReachedThreshold={0.6}
       ListFooterComponent={active.navigation === 'scroll' && filteredPads.length > pageSounds.length ? <Pressable accessibilityRole="button" onPress={() => { userScrolled.current = true; requestNextSoundBatch(); }} style={[styles.loadMore, { borderColor: theme.border, backgroundColor: theme.surface }]}><Text style={{ color: theme.accent, fontWeight: '800' }}>Load more sounds</Text></Pressable> : active.navigation === 'scroll' && filteredPads.length ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted, textAlign: 'center', paddingVertical: 14 }}>All sounds loaded</Text> : null}
@@ -852,13 +852,17 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
       if (item.kind === 'quick') return <View ref={quickAnchor} style={[styles.tileWrap, { width: layout.tileWidth, height: tileHeight }]}>
         <Pressable onPress={runQuickAction} accessibilityRole="button"
           accessibilityLabel={`Quick add to ${active.name}, using ${quickAction === 'device-audio' ? 'device audio recording' : quickAction === 'record' ? 'microphone recording' : quickAction === 'file' ? 'audio file' : 'Library'}`}
-          style={({ pressed }) => [styles.tile, styles.quickTile, { backgroundColor: theme.surface, borderColor: theme.accent, opacity: pressed ? 0.8 : 1 }]}>
-          <Icon name="plus" size={30} color={theme.accent} />
-          <Text numberOfLines={2} style={[styles.tileLabel, { color: theme.text }]}>Quick add</Text>
-          <Text numberOfLines={2} style={[styles.padIdentity, { color: theme.muted, fontSize: 9.5, lineHeight: 11.5 }]}>{quickAction === 'device-audio' ? 'Record device audio' : quickAction === 'record' ? 'Record microphone' : quickAction === 'file' ? 'Import audio or video' : 'Open library'}</Text>
+          style={({ pressed }) => [styles.tile, styles.quickTile, { gap: compact ? 4 : 5, backgroundColor: theme.surface, borderColor: theme.accent, opacity: pressed ? 0.8 : 1 }, narrowTile && styles.narrowQuickTile]}>
+          <Icon name="plus" size={narrowTile ? 20 : compact ? 26 : 34} color={theme.accent} />
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.tileLabel, { color: theme.text, fontSize: compact ? 11 : 12 }, narrowTile && styles.narrowTitle]}>Quick add</Text>
+          <Text numberOfLines={narrowTile ? 1 : 2} adjustsFontSizeToFit style={[styles.padIdentity, { color: theme.muted }, narrowTile && styles.narrowIdentity]}>
+            {quickAction === 'device-audio' ? (narrowTile ? 'Device audio' : 'Record device audio')
+              : quickAction === 'record' ? (narrowTile ? 'Record mic' : 'Record microphone')
+              : quickAction === 'file' ? 'Import file' : 'Open library'}
+          </Text>
         </Pressable>
         {editing ? <Pressable onPress={() => openPopupFromRef('quick', quickAnchor.current)} accessibilityRole="button" accessibilityLabel="Choose Quick add action" style={styles.quickMenuButton}>
-          <View style={styles.quickMenuGlyph}><Icon name="chevron" size={16} color="#fff" /></View>
+          <View style={styles.quickMenuGlyph}><Icon name="chevron" size={15} color={theme.accentText} /></View>
         </Pressable> : null}
       </View>;
       const pad = item.pad;
@@ -910,14 +914,15 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
             accessibilityLabel={`${editing ? selectedMovePadId ? `Move to ${padLabel}` : clip ? `Play ${padLabel}. Use its grip to move.` : `Add sound to ${padLabel}` : soundProtected ? `${padLabel}, protected playback. Disabled until playback finishes or you stop it.` : voice ? `${padLabel}, playing. Hold one second to protect playback.` : clip ? `Play ${padLabel}. Hold one second to protect playback.` : `Add sound to ${padLabel}`}${revealedPadId === pad.id ? ' Newly added sound.' : ''}`}
             style={({ pressed }) => [styles.tile, {
               backgroundColor: pad.clipId !== null ? color : theme.surface,
+              boxShadow: usableClip ? shadows.pad : undefined,
               borderColor: pad.clipId !== null ? 'transparent' : theme.border,
               borderWidth: pad.clipId !== null ? 0 : 1.5,
               opacity: pressed && (editing || !usableClip) ? 0.8 : 1,
               ...(soundProtected ? { opacity: 0.58 } : {}),
             }, pad.clipId !== null && styles.occupiedTile, pad.clipId === null && styles.emptyTile, isSource && { opacity: 0.62 }]}>
-            <SoundPad clip={clip ?? null} label={padLabel} theme={theme} color={color} foreground={foreground} gradientStops={gradientStops}
+            <SoundPad clip={clip ?? null} compact={narrowTile} label={padLabel} theme={theme} color={color} foreground={foreground} gradientStops={gradientStops}
               artworkUri={artworkUri} showGradient={usableClip} underlay={soundProtected ? <View pointerEvents="none" style={styles.protectedDisabledOverlay} /> : null}
-              progress={voice?.progress} reserveTrailingSpace={editing}
+              progress={voice?.progress}
               onArtworkError={(uri) => setFailedArtworkUris((current) => new Set(current).add(uri))}
               highlight={animation.highlight} />
             {revealedPadId === pad.id ? <View pointerEvents="none" style={[styles.tileHighlight, { borderColor: theme.focus }]} /> : null}
@@ -940,7 +945,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
           </Pressable> : null}
           {editing && pad.id !== TRAILING_PAD_ID ? <Pressable accessibilityRole="button" accessibilityLabel={`Move ${padLabel}. Tap to select a source, then tap a destination.`}
             accessibilityState={{ selected: isSelected }} onPress={() => selectedMovePadId && selectedMovePadId !== pad.id ? selectOrMove(pad.id) : setSelectedMovePadId((current) => current === pad.id ? null : pad.id)} style={styles.dragGrip}>
-            <Text allowFontScaling={false} style={[styles.dragGripGlyph, { color: clip ? foreground : theme.muted }]}>⠿</Text>
+            <Text allowFontScaling={false} style={[styles.dragGripGlyph, { bottom: narrowTile ? 28 : 33, color: theme.text, backgroundColor: theme.surface }]}>⠿</Text>
           </Pressable> : null}
         </Animated.View>;
       }
@@ -979,7 +984,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
             <View style={{ flex: 1 }}><Text style={[styles.settingsEyebrow, { color: textColorForBackground(theme.accent, theme.text, [theme.surface]) }]}>EDIT BOARD</Text><Text accessibilityRole="header" style={[styles.settingsTitle, { color: theme.text }]}>{active.name}</Text></View>
             <Pressable onPress={() => { cancelPadHold(); setSettingsOpen(false); setBoardNameEditing(false); }} accessibilityRole="button" accessibilityLabel="Close board settings" style={[styles.settingsClose, { backgroundColor: theme.surfaceAlt }]}><Icon name="close" size={19} color={theme.text} /></Pressable>
           </View>
-          <Text style={[styles.settingsIntro, { color: theme.muted }]}>Personalize this board without changing your other boards.</Text>
+          <Text style={[styles.settingsIntro, { color: theme.muted }]}>{isPro() ? 'Unlimited pads with Pro' : `${active.pads.filter((pad) => pad.clipId !== null).length} of ${FREE_LIMITS.padsPerBoard} pads`}</Text>
           {boardNameEditing ? <View style={styles.boardRenameForm}>
             <TextInput value={boardNameDraft} onChangeText={setBoardNameDraft} placeholder="Board name" placeholderTextColor={theme.muted} maxLength={40} accessibilityLabel="Board name" returnKeyType="done" onSubmitEditing={saveBoardName} selectionColor={theme.focus} style={[styles.boardNameInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.raised }]} />
             <View style={styles.actions}><ActionButton label="Cancel" onPress={() => { setBoardNameEditing(false); setBoardNameDraft(active.name); }} theme={theme} /><ActionButton label="Save name" onPress={saveBoardName} theme={theme} variant="primary" disabled={!boardNameDraft.trim()} /></View>
@@ -994,15 +999,15 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Grid size</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.grid === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['3x4', '4x4'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.grid === value }} onPress={() => onChange(setBoardPreferences(active.id, { grid: value }))} style={[styles.preferenceButton, active.grid === value && { backgroundColor: theme.actionFill }]}><Text style={{ color: active.grid === value ? theme.accentInk : theme.text, fontSize: 12, fontWeight: '800' }}>{value === '3x4' ? '3 × 4' : '4 × 4'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>More sounds</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.navigation === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['pages', 'scroll'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.navigation === value }} onPress={() => onChange(setBoardPreferences(active.id, { navigation: value }))} style={[styles.preferenceButton, active.navigation === value && { backgroundColor: theme.actionFill }]}><Text style={{ color: active.navigation === value ? theme.accentInk : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'pages' ? 'Pages' : 'Scroll'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <View style={styles.preferenceRow}><Text style={[styles.preferenceLabel, { color: theme.text }]}>Scroll rail side</Text>
-            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.accent }]}><Text style={{ color: active.scrollbarSide === value ? contrastForeground(theme.accent) : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
+            <View style={[styles.preferenceGroup, { backgroundColor: theme.surfaceAlt }]}>{(['left', 'right'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: active.scrollbarSide === value }} onPress={() => onChange(setBoardPreferences(active.id, { scrollbarSide: value }))} style={[styles.preferenceButton, active.scrollbarSide === value && { backgroundColor: theme.actionFill }]}><Text style={{ color: active.scrollbarSide === value ? theme.accentInk : theme.text, fontSize: 12, fontWeight: '800' }}>{value === 'left' ? 'Left' : 'Right'}</Text></Pressable>)}</View>
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: theme.border }]} />
           <Pressable accessibilityRole="switch" accessibilityLabel="Allow overlapping sounds" accessibilityState={{ checked: active.allowOverlap }} onPress={() => onChange(setBoardPreferences(active.id, { allowOverlap: !active.allowOverlap }))} style={styles.overlapRow}>
@@ -1030,7 +1035,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
             {matchingBoards.map((board) => {
               const selected = board.id === active.id;
               return <Pressable key={board.id} onPress={() => { closeBoardSelector(); switchBoard(board); }} accessibilityRole="button" accessibilityLabel={board.name} accessibilityState={{ selected }} style={({ pressed }) => [styles.compactBoardSelectorRow, { backgroundColor: selected ? theme.surfaceAlt : pressed ? theme.surfaceAlt : 'transparent' }]}>
-                <Icon name="controller" size={17} color={selected ? theme.accent : theme.muted} cutColor={theme.surface} />
+                <Icon name="controller" size={17} color={selected ? theme.accent : theme.muted} />
                 <Text numberOfLines={1} style={[styles.compactBoardSelectorLabel, { color: selected ? theme.accent : theme.text, fontWeight: selected ? '800' : '600' }]}>{board.name}</Text>
                 {selected ? <Icon name="check" size={16} color={theme.accent} /> : null}
               </Pressable>;
@@ -1064,7 +1069,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
               {matchingBoards.map((board) => {
                 const selected = board.id === active.id;
                 return <Pressable key={board.id} onPress={() => { closeBoardSelector(); switchBoard(board); }} accessibilityRole="button" accessibilityLabel={board.name} accessibilityState={{ selected }} style={({ pressed }) => [styles.boardSelectorRow, { backgroundColor: selected ? theme.raised : pressed ? theme.surfaceAlt : 'transparent' }]}>
-                  <Icon name="controller" size={18} color={selected ? theme.accent : theme.muted} cutColor={theme.surface} />
+                  <Icon name="controller" size={18} color={selected ? theme.accent : theme.muted} />
                   <Text numberOfLines={2} style={[styles.boardSelectorLabel, { color: selected ? theme.accent : theme.text }]}>{board.name}</Text>
                   {selected ? <Icon name="check" size={18} color={theme.accent} /> : null}
                 </Pressable>;
@@ -1157,7 +1162,7 @@ export function BoardScreen({ theme, collection, clips, onChange, onPlay, onCrea
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, gap: 12 }, revealNotice: { minHeight: 40, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }, boardTitleRow: { minHeight: 23, marginTop: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, boardTitle: { fontSize: 19, lineHeight: 23, fontWeight: '700' }, boardCapacity: { overflow: 'hidden', borderWidth: 1, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5, fontSize: 11, lineHeight: 14, fontWeight: '800' }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 2 }, padQuota: { alignSelf: 'flex-start', marginTop: -7, marginBottom: -4, fontSize: 12, fontWeight: '900' }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
+  root: { flex: 1, gap: 12 }, revealNotice: { flex: 1, fontSize: 12, textAlign: 'right', marginLeft: 8, fontWeight: '700' }, boardTitleRow: { minHeight: 23, marginBottom: -4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, boardTitle: { fontSize: 19, letterSpacing: 0.65, top: 1, lineHeight: 23, fontWeight: '700' }, boardControls: { flexDirection: 'row', alignItems: 'center', gap: 10 }, pressed: { transform: [{ translateY: 2 }] }, actions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }, boardViewportRow: { flex: 1, flexDirection: 'row', gap: 4, alignItems: 'stretch' },
   compactBoardSelectorRoot: { flex: 1, backgroundColor: 'transparent' }, compactBoardSelector: { position: 'absolute', borderWidth: 1, borderRadius: 14, padding: 6, overflow: 'hidden', elevation: 12, shadowColor: '#000000', shadowOpacity: 0.2, shadowRadius: 12, shadowOffset: { width: 0, height: 5 } }, compactBoardSelectorRow: { minHeight: 44, height: 44, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9 }, compactBoardSelectorLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 15 }, compactBoardSelectorAction: { minHeight: 44, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9 }, compactBoardSelectorActionText: { fontSize: 12, fontWeight: '700' },
   boardSelectorRoot: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16, backgroundColor: 'rgba(0,0,0,0.58)' }, boardSelectorKeyboard: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' },
   boardSelector: { flexShrink: 1, alignSelf: 'center', borderWidth: 1, borderRadius: 20, padding: 16, gap: 12, elevation: 16, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 7 } },
@@ -1165,24 +1170,28 @@ const styles = StyleSheet.create({
   boardSelectorSearch: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 }, boardSelectorSearchInput: { flex: 1, minWidth: 0, padding: 0, fontSize: 16 },
   boardSelectorList: { flex: 1, flexShrink: 1, minHeight: 0 }, boardSelectorRow: { minHeight: 52, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 10 }, boardSelectorLabel: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' }, boardSelectorEmpty: { minHeight: 84, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 }, boardSelectorEmptyText: { fontSize: 14, textAlign: 'center' },
   boardSelectorDivider: { height: StyleSheet.hairlineWidth, marginTop: 1 }, boardSelectorAction: { minHeight: 48, borderRadius: 12, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 10 }, boardSelectorActionText: { fontSize: 15, fontWeight: '800' },
-  boardButton: { flex: 1, minWidth: 0, height: 49, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1, flexDirection: 'row', gap: 9, alignItems: 'center' },
-  boardName: { flex: 1, fontSize: 14, fontWeight: '700' }, editButton: { width: 138, minHeight: 49, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
-  editButtonLabel: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontWeight: '700' },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 2 }, searchInput: { flex: 1, minWidth: 0, padding: 0, fontSize: 16 }, grid: { alignContent: 'flex-start' }, gridRow: { gap: 8 },
-  settingsReopen: { alignSelf: 'flex-start', minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8 }, preferenceRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 }, preferenceLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '800' }, preferenceGroup: { flexDirection: 'row', flexShrink: 0, gap: 4, borderRadius: 12, padding: 4 }, preferenceButton: { minWidth: 60, minHeight: 40, paddingHorizontal: 8, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, preferenceNote: { fontSize: 11, lineHeight: 15, paddingHorizontal: 1, paddingVertical: 1 }, overlapRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 9 }, overlapLabel: { fontWeight: '700' }, switchTrack: { width: 42, height: 24, borderRadius: 12, padding: 3, justifyContent: 'center' }, switchThumb: { width: 18, height: 18, borderRadius: 9 }, loadMore: { minHeight: 48, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 10 }, pageNav: { minHeight: 48, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10 }, pageButton: { minHeight: 48, minWidth: 86, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  tileWrap: { position: 'relative' }, tile: { flex: 1, position: 'relative', borderRadius: 14, borderWidth: 0, padding: 4, alignItems: 'center', overflow: 'hidden' }, occupiedTile: { padding: 0 }, quickTile: { justifyContent: 'center', gap: 2, borderWidth: 1.5, borderStyle: 'dashed' }, emptyTile: { borderStyle: 'dashed' },
-  tileLabel: { color: '#ffffff', fontSize: 11.5, fontWeight: '800', lineHeight: 14, textAlign: 'center' }, padIdentity: { fontSize: 10.5, lineHeight: 13, textAlign: 'center' },
+  boardButton: { flex: 1, minWidth: 0, height: 49, paddingHorizontal: 11, borderRadius: 22, borderWidth: 1, flexDirection: 'row', gap: 6, alignItems: 'center' },
+  boardName: { flex: 1, fontSize: 14, letterSpacing: 0.45, fontWeight: '700' }, editButton: { minHeight: 49, paddingHorizontal: 6, paddingVertical: 4, borderRadius: 22, borderWidth: 1, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
+  editButtonLabel: { flexShrink: 1, letterSpacing: 0.45, textAlign: 'center', fontSize: 14, fontWeight: '700' },
+  search: { minHeight: 48, borderWidth: 1, borderRadius: 24, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 10 }, searchInput: { flex: 1, minWidth: 0, paddingVertical: 0, paddingHorizontal: 2, fontSize: 16 }, grid: { alignContent: 'flex-start' }, gridRow: { gap: 8 },
+  settingsReopen: { alignSelf: 'flex-start', minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8 }, preferenceRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 }, preferenceLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '800' }, preferenceGroup: { flexDirection: 'row', flexShrink: 0, gap: 4, borderRadius: 12, padding: 4 }, preferenceButton: { minWidth: 60, minHeight: 44, paddingHorizontal: 8, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, preferenceNote: { fontSize: 11, lineHeight: 15, paddingHorizontal: 1, paddingVertical: 1 }, overlapRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 9 }, overlapLabel: { fontWeight: '700' }, switchTrack: { width: 42, height: 24, borderRadius: 12, padding: 3, justifyContent: 'center' }, switchThumb: { width: 18, height: 18, borderRadius: 9 }, loadMore: { minHeight: 48, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 10 }, pageNav: { minHeight: 48, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10 }, pageButton: { minHeight: 48, minWidth: 86, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  tileWrap: { position: 'relative' }, tile: { flex: 1, position: 'relative', borderRadius: 20, borderWidth: 0, padding: 4, alignItems: 'center', overflow: 'hidden' }, occupiedTile: { padding: 0 }, quickTile: { justifyContent: 'center', boxShadow: 'inset 0 2px 3px #65388617', borderWidth: 1, borderStyle: 'dashed' }, emptyTile: { padding: 0, borderStyle: 'dashed' },
+  narrowQuickTile: { padding: 1, gap: 2 },
+  tileLabel: { fontFamily: 'sans-serif-black', letterSpacing: 0.25, lineHeight: 16, textAlign: 'center' },
+  padIdentity: { fontSize: 10, lineHeight: 12, textAlign: 'center' },
+  narrowTitle: { fontSize: 10, lineHeight: 14, includeFontPadding: false },
+  narrowIdentity: { fontSize: 9, lineHeight: 11, includeFontPadding: false },
   menuButton: { position: 'absolute', top: 0, right: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' }, moreGlyphPosition: { position: 'absolute', top: 3, right: 5 },
-  quickMenuButton: { position: 'absolute', right: 0, bottom: 0, width: 48, height: 48, alignItems: 'flex-end', justifyContent: 'flex-end' }, quickMenuGlyph: { width: 26, height: 26, marginRight: 4, marginBottom: 4, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  dragGrip: { position: 'absolute', right: 0, bottom: 0, width: 48, height: 48 }, dragGripGlyph: { position: 'absolute', right: 2, bottom: 2, width: 20, height: 20, textAlign: 'center', textAlignVertical: 'center', fontWeight: '900', fontSize: 18, lineHeight: 20 },
-  tileHighlight: { ...StyleSheet.absoluteFill, borderWidth: 3, borderRadius: 14 },
-  chargeRing: { ...StyleSheet.absoluteFill, borderRadius: 14 }, chargeTrack: { ...StyleSheet.absoluteFill, borderRadius: 14, borderWidth: 4, borderColor: 'rgba(37,24,57,0.82)', shadowColor: '#ffffff', shadowOpacity: 0.75, shadowRadius: 7, elevation: 6 }, chargeTop: { position: 'absolute', top: 0, left: 0, height: 6, borderTopLeftRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeRight: { position: 'absolute', top: 0, right: 0, width: 6, borderTopRightRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeBottom: { position: 'absolute', bottom: 0, right: 0, height: 6, borderBottomRightRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeLeft: { position: 'absolute', bottom: 0, left: 0, width: 6, borderBottomLeftRadius: 14, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, protectedOutline: { ...StyleSheet.absoluteFill, borderRadius: 14, borderWidth: 5, borderColor: '#26183A', shadowColor: '#ffffff', shadowOpacity: 0.9, shadowRadius: 6, elevation: 5 }, protectedOutlineInner: { ...StyleSheet.absoluteFill, top: 2, left: 2, right: 2, bottom: 2, borderRadius: 11, borderWidth: 1.5, borderColor: '#ffffff' },
+  quickMenuButton: { position: 'absolute', right: 0, top: 0, width: 44, height: 44, alignItems: 'flex-end' }, quickMenuGlyph: { marginRight: 6, marginTop: 6 },
+  dragGrip: { position: 'absolute', right: 0, bottom: 0, width: 48, height: 48 }, dragGripGlyph: { position: 'absolute', right: 3, width: 16, height: 16, borderRadius: 8, overflow: 'hidden', textAlign: 'center', textAlignVertical: 'center', includeFontPadding: false, fontWeight: '900', fontSize: 13, lineHeight: 16 },
+  tileHighlight: { ...StyleSheet.absoluteFill, borderWidth: 3, borderRadius: 20 },
+  chargeRing: { ...StyleSheet.absoluteFill, borderRadius: 20 }, chargeTrack: { ...StyleSheet.absoluteFill, borderRadius: 20, borderWidth: 4, borderColor: 'rgba(37,24,57,0.82)', shadowColor: '#ffffff', shadowOpacity: 0.75, shadowRadius: 7, elevation: 6 }, chargeTop: { position: 'absolute', top: 0, left: 0, height: 6, borderTopLeftRadius: 20, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeRight: { position: 'absolute', top: 0, right: 0, width: 6, borderTopRightRadius: 20, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeBottom: { position: 'absolute', bottom: 0, right: 0, height: 6, borderBottomRightRadius: 20, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, chargeLeft: { position: 'absolute', bottom: 0, left: 0, width: 6, borderBottomLeftRadius: 20, backgroundColor: '#ffffff', shadowColor: '#ffffff', shadowOpacity: 1, shadowRadius: 6, elevation: 7 }, protectedOutline: { ...StyleSheet.absoluteFill, borderRadius: 20, borderWidth: 5, borderColor: '#26183A', shadowColor: '#ffffff', shadowOpacity: 0.9, shadowRadius: 6, elevation: 5 }, protectedOutlineInner: { ...StyleSheet.absoluteFill, top: 2, left: 2, right: 2, bottom: 2, borderRadius: 11, borderWidth: 1.5, borderColor: '#ffffff' },
   scrollRailTarget: { width: 48, minWidth: 48, alignSelf: 'stretch', alignItems: 'center' }, scrollRailVisual: { width: 24, flex: 1, borderWidth: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 }, scrollRailArrow: { fontSize: 14, fontWeight: '900', lineHeight: 18 }, scrollRailTrack: { flex: 1, width: 6, marginVertical: 4, borderRadius: 4, position: 'relative', alignItems: 'center' }, scrollRailThumb: { position: 'absolute', left: -4, width: 14, minHeight: 42, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, scrollRailGrip: { color: '#ffffff', fontSize: 11, fontWeight: '900' },
-  protectedDisabledOverlay: { ...StyleSheet.absoluteFill, borderRadius: 14, backgroundColor: 'rgba(62,66,76,0.24)' }, stopProtected: { position: 'absolute', top: 0, right: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }, stopProtectedBadge: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: '#251b39' },
+  protectedDisabledOverlay: { ...StyleSheet.absoluteFill, borderRadius: 20, backgroundColor: 'rgba(62,66,76,0.24)' }, stopProtected: { position: 'absolute', top: 0, right: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }, stopProtectedBadge: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: '#251b39' },
   popupRoot: { flex: 1 }, popup: { position: 'absolute', borderWidth: 1, borderRadius: 14, paddingVertical: 4, overflow: 'hidden', elevation: 14, shadowColor: '#000000', shadowOpacity: 0.22, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } },
   popupRow: { minHeight: 48, height: 48, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 }, popupLabel: { flex: 1, fontSize: 12, fontWeight: '600' },
   dialogScrim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(0,0,0,0.58)' }, dialog: { width: '100%', maxWidth: 400, alignSelf: 'center', gap: 16 },
   pickerScrim: { flex: 1, justifyContent: 'center', padding: 12, backgroundColor: 'rgba(0,0,0,0.58)' }, pickerAvoid: { flex: 1, justifyContent: 'center' }, pickerPanel: { width: '100%', maxWidth: 440, height: '88%', maxHeight: 760, alignSelf: 'center', borderWidth: 1, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 8, overflow: 'hidden' },
-  boardSettingsAvoid: { flex: 1, justifyContent: 'center' }, boardSettingsScroll: { flexGrow: 1, justifyContent: 'center', paddingVertical: 8 }, boardSettingsDialog: { width: '100%', maxWidth: 400, alignSelf: 'center', gap: 12 }, boardSettingsHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 }, settingsIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, settingsEyebrow: { fontSize: 10, lineHeight: 15, letterSpacing: 1.1, fontWeight: '900' }, settingsTitle: { fontSize: 18, lineHeight: 23, fontWeight: '800' }, settingsClose: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, settingsIntro: { fontSize: 11, lineHeight: 16 }, settingsDivider: { height: StyleSheet.hairlineWidth, width: '100%' }, settingsFootnote: { borderRadius: 13, paddingHorizontal: 12, paddingVertical: 9 }, renameBoardButton: { minHeight: 40, paddingHorizontal: 12, borderRadius: 12, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8 }, boardRenameForm: { gap: 10 }, boardNameInput: { minHeight: 45, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, fontSize: 15 }, boardOrderRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, boardOrderActions: { flexDirection: 'row', gap: 7 }, boardOrderButton: { minHeight: 44, borderRadius: 12, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, deleteBoardButton: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  boardSettingsAvoid: { flex: 1, justifyContent: 'center' }, boardSettingsScroll: { flexGrow: 1, justifyContent: 'center', paddingVertical: 8 }, boardSettingsDialog: { width: '100%', maxWidth: 400, alignSelf: 'center', gap: 12 }, boardSettingsHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 }, settingsIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }, settingsEyebrow: { fontSize: 10, lineHeight: 15, letterSpacing: 1.1, fontWeight: '900' }, settingsTitle: { fontSize: 18, lineHeight: 23, fontWeight: '800' }, settingsClose: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, settingsIntro: { fontSize: 11, lineHeight: 16 }, settingsDivider: { height: StyleSheet.hairlineWidth, width: '100%' }, settingsFootnote: { borderRadius: 13, paddingHorizontal: 12, paddingVertical: 9 }, renameBoardButton: { minHeight: 40, paddingHorizontal: 12, borderRadius: 12, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8 }, boardRenameForm: { gap: 10 }, boardNameInput: { minHeight: 45, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, fontSize: 15 }, boardOrderRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, boardOrderActions: { flexDirection: 'row', gap: 7 }, boardOrderButton: { minHeight: 44, borderRadius: 12, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, deleteBoardButton: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
   nameInput: { minHeight: 50, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, fontSize: 16 },
 });

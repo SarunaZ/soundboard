@@ -646,6 +646,20 @@ test('board collection creation and active selection survive reload', async (t) 
   assert.equal(boards.loadBoards().activeBoardId, initial.activeBoardId);
 });
 
+test('Stim-trey changes independently of theme and tolerates older or unrecognized preferences', async (t) => {
+  const h = await harness(t);
+  const { preferences: prefs } = await h.load();
+  const defaults = prefs.loadPlayPreferences();
+  assert.equal(defaults.traySkin, undefined);
+  prefs.savePlayPreferences({ traySkin: 'Classic' });
+  prefs.savePlayPreferences({ appearance: 'Grape' });
+  assert.deepEqual(prefs.loadPlayPreferences(), { ...defaults, appearance: 'Grape', traySkin: 'Classic' });
+  prefs.savePlayPreferences({ traySkin: 'Marshmallow' });
+  assert.equal(prefs.loadPlayPreferences().appearance, 'Grape');
+  assert.equal(prefs.loadPlayPreferences().traySkin, 'Marshmallow');
+  assert.deepEqual(prefs.parsePlayPreferences({ ...defaults, traySkin: 'unknown' }), defaults);
+});
+
 test('appearance and quick action preferences persist, recover from backup, and support repeated writes', async (t) => {
   const h = await harness(t);
   const { preferences: prefs } = await h.load();

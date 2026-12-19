@@ -4,7 +4,7 @@ import type { BoardCollection } from '../data/boards';
 import type { LocalClip } from '../data/library';
 import { ActionButton, Panel } from './controls';
 import { Icon } from './Icons';
-import { iconChoices, type Theme } from './theme';
+import { candyShadows, iconChoices, type Theme } from './theme';
 import { contrastForeground, mixHex, textColorForBackground } from './contrast';
 import { PadGradient } from './PadGradient';
 import { formatTime } from './Waveform';
@@ -12,20 +12,23 @@ import { pickGalleryArtwork } from './ArtworkPicker';
 import { disposeDraftArtwork, type DraftArtwork } from '../media/artwork';
 import type { SoundbiteImportResult } from '../media/soundbiteTransfer';
 import { formatLibraryCount } from './libraryCount';
+import { getUsage } from '../data/usage';
+import { backupRestoreMessage } from './backupRestoreCopy';
 
 type SortMode = 'az' | 'newest' | 'duration';
 const sortLabels: Record<SortMode, string> = { az: 'A–Z', newest: 'Newest', duration: 'Duration' };
 const LibraryRowSeparator = () => <View style={{ height: 8 }} />;
 
-export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, onPlay, onRename, onDelete, onChangeArtwork, onAddToBoard, onAssignToTarget, onImportSoundbites, onPlaybackOptions, onOpenPro, pickerMode = false, isPro = false, onPickClip, onClosePicker }: {
+export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, onPlay, onRename, onDelete, onChangeArtwork, onAddToBoard, onAssignToTarget, onImportSoundbites, onImportBackup, onPlaybackOptions, pickerMode = false, isPro = false, onPickClip, onClosePicker }: {
   theme: Theme; clips: LocalClip[]; boards: BoardCollection; onPlay: (clip: LocalClip) => void;
-  onCreate?: (initialAction?: 'file' | 'record' | 'device-audio') => void; onAppearance?: () => void; onRename: (clip: LocalClip, title: string) => void; onDelete: (clip: LocalClip) => void;
+  onRename: (clip: LocalClip, title: string) => void; onDelete: (clip: LocalClip) => void;
   onChangeArtwork?: (clip: LocalClip, artwork: DraftArtwork | null) => void;
   onAddToBoard: (clip: LocalClip, boardId: string, padId?: string) => void;
   assignmentTarget?: { boardId: string; padId?: string; expectedClipId?: string | null } | null; onAssignToTarget?: (clip: LocalClip, target: { boardId: string; padId?: string; expectedClipId?: string | null }) => void;
   onImportSoundbites?: (signal: AbortSignal) => Promise<SoundbiteImportResult | null>;
+  onImportBackup?: (signal: AbortSignal) => Promise<SoundbiteImportResult | null>;
   onPlaybackOptions?: (clip: LocalClip) => void;
-  onOpenPro?: () => void;
+
   pickerMode?: boolean; isPro?: boolean; onPickClip?: (clip: LocalClip) => void; onClosePicker?: () => void;
 }) {
   const [query, setQuery] = useState('');
@@ -102,20 +105,36 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
       { text: 'Cancel', style: 'cancel' },
     ]);
   }
-  async function importSoundbites() {
-    if (!onImportSoundbites || importing) return;
+  function chooseImportSource() {
+    if (importing) return;
+    Alert.alert('Import to Library', 'For a Stimmyz backup, select the ZIP file itself. This also restores settings.\n\nFor an old Soundboard export, select the folder containing manifest.json.', [
+      { text: 'Cancel', style: 'cancel' },
+      ...(onImportSoundbites ? [{ text: 'Folder', onPress: () => void importSounds(onImportSoundbites, 'folder') }] : []),
+      ...(onImportBackup ? [{ text: 'ZIP file', onPress: () => void importSounds(onImportBackup, 'backup') }] : []),
+    ]);
+  }
+  async function importSounds(importer: (signal: AbortSignal) => Promise<SoundbiteImportResult | null>, source: 'backup' | 'folder') {
+    if (importing) return;
     const controller = new AbortController();
     importController.current = controller;
     setImporting(true);
     try {
-      const result = await onImportSoundbites(controller.signal);
+      const result = await importer(controller.signal);
       if (!controller.signal.aborted && result) {
         const boards = result.boardsAdded === undefined ? '' : ` ${result.boardsAdded} ${result.boardsAdded === 1 ? 'board was' : 'boards were'} restored.`;
-        Alert.alert('Import complete', `${result.imported} ${result.imported === 1 ? 'soundbite was' : 'soundbites were'} imported. ${result.skipped} ${result.skipped === 1 ? 'existing soundbite was' : 'existing soundbites were'} skipped.${boards}`);
+        let note = '';
+        if (source === 'backup') {
+          try { note = '\n\n' + backupRestoreMessage(getUsage(), isPro); } catch { /* The restore already succeeded. */ }
+        }
+        Alert.alert('Import complete', `${result.imported} ${result.imported === 1 ? 'soundbite was' : 'soundbites were'} imported. ${result.skipped} ${result.skipped === 1 ? 'existing soundbite was' : 'existing soundbites were'} skipped.${boards}${note}`);
       }
     } catch (cause) {
       if (!controller.signal.aborted && !(cause instanceof Error && cause.name === 'AbortError')) {
-        Alert.alert('Could not import soundbites', cause instanceof Error ? cause.message : 'Choose a valid exported folder and try again.');
+        const detail = cause instanceof Error ? cause.message : 'Choose a valid export and try again.';
+        const missingManifest = source === 'folder' && detail.includes('does not contain a complete Soundboard transfer');
+        Alert.alert(source === 'backup' ? 'Could not import ZIP' : 'Could not import Soundboard folder', missingManifest
+          ? 'Choose the old Soundboard folder containing manifest.json. If you have a backup ZIP, go back to Import and choose “ZIP file” instead.'
+          : detail);
       }
     } finally {
       if (importController.current === controller) importController.current = null;
@@ -131,20 +150,18 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
       ListHeaderComponent={
         <>
           <View style={styles.searchRow}>
-            <View style={[styles.searchWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <Icon name="search" size={22} color={theme.muted} />
+            <View style={[styles.searchWrap, { boxShadow: 'inset 0 2px 4px #65388617', backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Icon name="search" size={23} color={theme.muted} />
               <TextInput value={query} onChangeText={setQuery} placeholder="Search sounds..." placeholderTextColor={theme.muted}
                 accessibilityLabel="Search library" returnKeyType="search" selectionColor={theme.focus} style={[styles.search, { color: theme.text }]} />
             </View>
             <Pressable onPress={() => setSortMenu(true)} accessibilityRole="button" accessibilityLabel={`Sort library sounds, currently ${sortLabels[sort]}`} accessibilityHint="Choose A to Z, Newest, or Duration"
-              style={[styles.sortButton, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
-              <Icon name="sort" size={22} color={theme.muted} />
+              style={[styles.sortButton, { boxShadow: candyShadows(theme).circle, borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
+              <Icon name="sort" size={24} color={theme.muted} />
             </Pressable>
           </View>
-          {!pickerMode ? <View style={[styles.proCountRow, { borderColor: theme.border }]}>
-            <Text style={[styles.proCountText, { color: textColorForBackground(theme.muted, theme.text, [theme.background]) }]}>{isPro ? 'Library · Unlimited' : `Library · ${formatLibraryCount(clips.length, false)}`}</Text>
-            {onOpenPro ? <Pressable onPress={onOpenPro} accessibilityRole="button" accessibilityLabel={isPro ? 'View Pro benefits' : 'Get Stimmyz Pro'} style={[styles.proCountButton, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={{ color: textColorForBackground(theme.accent, theme.text, [theme.surface]), fontSize: 10, fontWeight: '900' }}>{isPro ? 'Pro active' : '✦ Get Pro'}</Text></Pressable> : null}
-          </View> : <Text style={[styles.count, { color: textColorForBackground(theme.muted, theme.text, [theme.background]), lineHeight: 16 * fontScale }]}>{formatLibraryCount(clips.length, isPro)}</Text>}
+          <Text style={[styles.count, { color: theme.muted }]}>{formatLibraryCount(clips.length, isPro)}</Text>
+          {!pickerMode && (onImportSoundbites || onImportBackup) ? <Pressable onPress={chooseImportSource} disabled={importing} accessibilityRole="button" accessibilityLabel="Import backup or old Soundboard" style={styles.legacyTransfer}><Text style={{ color: theme.text, fontSize: 13, letterSpacing: 0.08, top: 1, textDecorationLine: 'underline' }}>{importing ? 'Importing soundbites…' : 'Import backup or old Soundboard'}</Text></Pressable> : null}
         </>
       }
       renderItem={({ item: clip }) => <Panel theme={theme} style={pickerMode ? styles.pickerRow : styles.row}>
@@ -152,23 +169,20 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
           {clip.colorEnd ? <PadGradient colors={[clip.color || theme.primary, clip.colorEnd]} style={StyleSheet.absoluteFill} /> : null}
           {clip.artworkUri && !failedArtworkUris.has(clip.artworkUri) ? <Image source={{ uri: clip.artworkUri }} onError={() => setFailedArtworkUris((current) => new Set(current).add(clip.artworkUri!))} resizeMode="cover" style={StyleSheet.absoluteFill} /> : <Text style={{ color: contrastForeground(clip.color || theme.primary), fontSize: 20, fontWeight: '800' }}>{clip.missing ? '!' : iconChoices.find((item) => item.id === clip.icon)?.glyph ?? '▶'}</Text>}
         </View>
-        <View style={styles.details}><Text numberOfLines={1} style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>{clip.title}</Text>
-          <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.surface]), marginTop: 7, fontSize: 11 }}>{formatTime(clip.durationMs)} · {clip.missing ? 'File unavailable' : 'Saved offline'}</Text></View>
+        <View style={styles.details}><Text numberOfLines={1} style={{ color: theme.text, fontSize: 13, fontWeight: '700', letterSpacing: 0.35 }}>{clip.title}</Text>
+          <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.surface]), marginTop: 7, fontSize: 11, letterSpacing: -0.1 }}>{formatTime(clip.durationMs)} · {clip.missing ? 'File unavailable' : 'Saved offline'}</Text></View>
         {pickerMode ? <View style={styles.pickerActions}>
-          <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Preview ${clip.title}`} disabled={clip.missing} style={[styles.playButton, styles.pickerPlayButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14), opacity: clip.missing ? 0.45 : 1 }]}><Icon name="play" size={19} color={theme.accent} /></Pressable>
-          <Pressable onPress={() => !clip.missing && onPickClip?.(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Add ${clip.title} to this pad`} disabled={clip.missing} style={[styles.pickButton, styles.pickerAddButton, { backgroundColor: theme.accent, opacity: clip.missing ? 0.45 : 1 }]}><Text style={{ color: contrastForeground(theme.accent), fontSize: 12, fontWeight: '800' }}>Add</Text></Pressable>
+          <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Preview ${clip.title}`} disabled={clip.missing} style={[styles.playButton, styles.pickerPlayButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14), opacity: clip.missing ? 0.45 : 1 }]}><Icon name="play" size={19} color={theme.text} /></Pressable>
+          <Pressable onPress={() => !clip.missing && onPickClip?.(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Add ${clip.title} to this pad`} disabled={clip.missing} style={[styles.pickButton, styles.pickerAddButton, { backgroundColor: theme.actionFill, opacity: clip.missing ? 0.45 : 1 }]}><Text style={{ color: theme.accentInk, fontSize: 12, fontWeight: '800' }}>Add</Text></Pressable>
         </View> : <>
-          <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Play ${clip.title}`} disabled={clip.missing} style={[styles.playButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14) }]}><Icon name="play" size={19} color={theme.accent} /></Pressable>
+          <Pressable onPress={() => !clip.missing && onPlay(clip)} accessibilityRole="button" accessibilityLabel={clip.missing ? `${clip.title}, file unavailable` : `Play ${clip.title}`} disabled={clip.missing} style={[styles.playButton, { backgroundColor: mixHex(theme.accent, theme.surfaceAlt, 0.14) }]}><Icon name="play" size={19} color={theme.text} /></Pressable>
           <Pressable ref={(node) => { if (node) menuButtonRefs.current.set(clip.id, node); else menuButtonRefs.current.delete(clip.id); }} onPress={() => showActions(clip)} accessibilityRole="button" accessibilityLabel={`Options for ${clip.title}`} style={styles.menu}><Icon name="more" size={22} color={theme.accent} /></Pressable>
         </>}
       </Panel>}
       ListEmptyComponent={<Panel theme={theme} style={styles.empty}><Text style={{ color: theme.text, fontSize: 18, fontWeight: '800' }}>{query ? 'No matches' : 'Your Library is empty'}</Text>
         <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.surface]), lineHeight: 21 }}>{query ? 'Try a different name.' : pickerMode ? 'Save a sound to your Library before assigning it.' : 'Record or import a sound to trim and save your first clip.'}</Text>
       </Panel>}
-      ListFooterComponent={!pickerMode && onImportSoundbites ? <View style={{ marginTop: 13, gap: 5 }}>
-        <ActionButton label={importing ? 'Importing soundbites…' : 'Import soundbites'} onPress={() => void importSoundbites()} theme={theme} variant="secondary" disabled={importing} />
-        <Text style={{ color: textColorForBackground(theme.muted, theme.text, [theme.background]), fontSize: 12, lineHeight: 17 * fontScale }}>Select the exact Soundboard transfer folder. Audio, names and any saved board layouts are copied into this device’s private Library. Existing sounds and boards are kept.</Text>
-      </View> : null}
+
     />
 
     <Modal visible={sortMenu} transparent animationType="fade" onRequestClose={() => setSortMenu(false)}>
@@ -223,7 +237,7 @@ export function LibraryScreen({ theme, clips, boards, assignmentTarget = null, o
         <Panel theme={theme} style={styles.importPanel}>
           <ActivityIndicator color={theme.accent} size="large" />
           <Text accessibilityRole="header" style={{ color: theme.text, fontSize: 19, fontWeight: '800', textAlign: 'center' }}>Importing soundbites</Text>
-          <Text accessibilityLiveRegion="polite" style={{ color: theme.muted, lineHeight: 20, textAlign: 'center' }}>Validating and copying audio into your private Library. Existing sounds and boards are kept; transferred boards are restored when the folder includes them.</Text>
+          <Text accessibilityLiveRegion="polite" style={{ color: theme.muted, lineHeight: 20, textAlign: 'center' }}>Validating and copying audio into your private Library. Existing sounds and boards are kept; transferred boards are restored when included.</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Cancel soundbite import" onPress={() => importController.current?.abort()} style={[styles.importCancel, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
             <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800' }}>Cancel import</Text>
           </Pressable>
@@ -245,7 +259,7 @@ function MenuItem({ label, icon, theme, onPress, disabled = false, destructive =
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, gap: 0 }, libraryScroll: { flex: 1 }, libraryContent: { paddingTop: 12, paddingBottom: 16 }, searchRow: { flexDirection: 'row', gap: 8, marginBottom: 13 }, searchWrap: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, search: { flex: 1, minHeight: 44, paddingHorizontal: 0, fontSize: 14 }, sortButton: { minHeight: 48, minWidth: 49, width: 49, height: 48, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }, count: { textAlign: 'right', fontSize: 12, lineHeight: 16, marginTop: -4, marginBottom: 16 }, proCountRow: { minHeight: 28, marginTop: -4, marginBottom: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, proCountText: { fontSize: 12, lineHeight: 16 }, proCountButton: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 5, alignItems: 'center', justifyContent: 'center' }, row: { minHeight: 79, flexDirection: 'row', alignItems: 'center', padding: 10, gap: 11, borderRadius: 16 }, pickerRow: { minHeight: 108, flexDirection: 'row', alignItems: 'center', padding: 8, gap: 8, borderRadius: 14 }, preview: { width: 61, height: 61, borderRadius: 11, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, pickerPreview: { width: 44, height: 44, borderRadius: 9 }, details: { flex: 1, minWidth: 0 }, playButton: { width: 43, height: 43, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, pickerActions: { alignItems: 'center', gap: 4 }, pickerPlayButton: { width: 44, minHeight: 44, borderRadius: 11 }, pickerAddButton: { minWidth: 44, minHeight: 44, paddingHorizontal: 7 }, pickerHeaderClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, pickButton: { minWidth: 55, minHeight: 42, borderRadius: 12, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' }, menu: { width: 32, height: 48, alignItems: 'center', justifyContent: 'center' },
+  root: { flex: 1, gap: 0 }, libraryScroll: { flex: 1 }, libraryContent: { paddingTop: 0, paddingBottom: 16 }, searchRow: { flexDirection: 'row', gap: 8, marginBottom: 13 }, searchWrap: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 24, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 10 }, search: { flex: 1, minHeight: 44, paddingHorizontal: 2, fontSize: 16 }, sortButton: { minHeight: 48, minWidth: 49, width: 49, height: 48, borderWidth: 1, borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }, legacyTransfer: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', marginBottom: 10 }, count: { textAlign: 'right', fontSize: 12, lineHeight: 16, marginTop: -4, marginBottom: 16 }, row: { minHeight: 83, flexDirection: 'row', alignItems: 'center', padding: 10, gap: 11, borderRadius: 22 }, pickerRow: { minHeight: 108, flexDirection: 'row', alignItems: 'center', padding: 8, gap: 8, borderRadius: 14 }, preview: { width: 61, height: 61, borderRadius: 17, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, pickerPreview: { width: 44, height: 44, borderRadius: 9 }, details: { flex: 1, minWidth: 0 }, playButton: { boxShadow: 'inset 0 2px 2px #ffffff5c, inset 0 -2px 2px #3610422b', width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, pickerActions: { alignItems: 'center', gap: 4 }, pickerPlayButton: { width: 44, minHeight: 44, borderRadius: 11 }, pickerAddButton: { minWidth: 44, minHeight: 44, paddingHorizontal: 7 }, pickerHeaderClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, pickButton: { minWidth: 55, minHeight: 42, borderRadius: 12, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' }, menu: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   empty: { alignItems: 'flex-start', gap: 12 }, scrim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(0,0,0,0.62)' }, sheet: { width: '100%', maxWidth: 480, maxHeight: '90%', alignSelf: 'center', gap: 16 }, dialog: { width: '100%', maxWidth: 380, maxHeight: '90%', alignSelf: 'center', gap: 16 }, boardChoiceScroll: { flexGrow: 0, flexShrink: 1 }, boardChoiceList: { gap: 16 }, modalHeading: { flexDirection: 'row', alignItems: 'center', gap: 8 }, nameInput: { minHeight: 50, borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, fontSize: 16 }, optionStack: { gap: 10 }, menuModal: { flex: 1 }, clipMenu: { position: 'absolute', paddingVertical: 4, borderWidth: 1, borderRadius: 14, elevation: 14, shadowColor: '#000', shadowOpacity: 0.32, shadowRadius: 10, shadowOffset: { width: 0, height: 5 } }, menuItem: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
   importPanel: { width: '100%', maxWidth: 360, alignSelf: 'center', alignItems: 'center', gap: 16 }, importCancel: { minHeight: 46, minWidth: 150, paddingHorizontal: 18, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
 });

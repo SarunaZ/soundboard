@@ -8,6 +8,7 @@ export type QuickAction = 'device-audio' | 'file' | 'library' | 'record';
 export interface PlayPreferences {
   version: 5;
   appearance: PlayAppearance;
+  traySkin?: 'Marshmallow' | 'Classic';
   quickAction: QuickAction;
   masterVolume: number;
   nextPadColorIndex: number;
@@ -42,7 +43,9 @@ export function parsePlayPreferences(value: unknown): PlayPreferences {
   if (typeof masterVolume !== 'number' || !Number.isFinite(masterVolume) || masterVolume < 0 || masterVolume > 1) throw new Error('Play preferences have an invalid master volume.');
   const nextPadColorIndex = row.nextPadColorIndex === undefined ? 15 : row.nextPadColorIndex;
   if (typeof nextPadColorIndex !== 'number' || !Number.isSafeInteger(nextPadColorIndex) || nextPadColorIndex < 15 || nextPadColorIndex > 1_000_000) throw new Error('Play preferences have an invalid pad color cursor.');
-  return { version: 5, appearance: row.appearance === 'Coffee' ? 'Chocolate' : row.appearance as PlayAppearance, quickAction: row.quickAction as QuickAction, masterVolume, nextPadColorIndex };
+  // Older snapshots omit the skin and use the default Marshmallow tray.
+  const traySkin = row.traySkin === 'Classic' || row.traySkin === 'Marshmallow' ? row.traySkin : undefined;
+  return { version: 5, ...(traySkin && { traySkin }), appearance: row.appearance === 'Coffee' ? 'Chocolate' : row.appearance as PlayAppearance, quickAction: row.quickAction as QuickAction, masterVolume, nextPadColorIndex };
 }
 
 export function loadPlayPreferences(deviceAudioSupported = false): PlayPreferences {
@@ -71,7 +74,7 @@ export function allocateNextPadColorIndex(deviceAudioSupported = false): number 
   return index;
 }
 
-export function savePlayPreferences(preferences: Partial<Pick<PlayPreferences, 'appearance' | 'quickAction' | 'masterVolume' | 'nextPadColorIndex'>>, deviceAudioSupported = false): PlayPreferences {
+export function savePlayPreferences(preferences: Partial<Pick<PlayPreferences, 'appearance' | 'traySkin' | 'quickAction' | 'masterVolume' | 'nextPadColorIndex'>>, deviceAudioSupported = false): PlayPreferences {
   const current = loadPlayPreferences(deviceAudioSupported);
   const next = parsePlayPreferences({ ...current, ...preferences });
   return writeSnapshot(next, parsePlayPreferences, PREFERENCES_FILE, BACKUP_FILE, nextPreferencesFile());

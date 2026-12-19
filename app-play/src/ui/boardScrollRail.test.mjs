@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boardNeedsScrollRail, boardScrollRailGeometry, boardScrollRailOffset, boardScrollRailShouldLoadMore, boardStopDockGeometry } from './boardScrollRail.ts';
+import { boardNeedsScrollRail, boardScrollRailGeometry, boardScrollRailOffset, boardScrollRailShouldLoadMore } from './boardScrollRail.ts';
+import { PLAYBACK_DOCK_HEIGHT, trayHeight, trayLayout } from './trayLayout.ts';
 
 test('rail visibility follows measured overflow in Pages and Scroll modes', () => {
   assert.equal(boardNeedsScrollRail({ navigation: 'pages', filteredSoundCount: 60, loadedSoundCount: 15, contentHeight: 700, viewportHeight: 600, latchedVisible: false }), true);
@@ -41,9 +42,15 @@ test('reaching the loaded rail end requests the next batch until all sounds are 
   assert.equal(boardScrollRailShouldLoadMore(500, 900, 200, 80, 30, 45), false);
 });
 
-test('dock and fixed clearance geometry scales from its dimensions independently of playback', () => {
-  assert.deepEqual(boardStopDockGeometry(), { clearance: 62, bottom: 92, modalInset: 140 });
-  assert.deepEqual(boardStopDockGeometry(80, 52, 16), { clearance: 68, bottom: 96, modalInset: 148 });
+test('Board reserves a fixed playback dock above the measured tray, excluding system insets', () => {
+  assert.equal(PLAYBACK_DOCK_HEIGHT, 60);
+  assert.equal(trayHeight('Classic', 844), 78);
+  assert.equal(trayHeight('Marshmallow', 720), 90);
+  assert.equal(trayHeight('Marshmallow', 721), 108);
+  assert.deepEqual(trayLayout('Marshmallow', 844), { height: 100, bottom: 8, sides: 8 });
+});
+
+test('rail thumb follows the measured track', () => {
   const measuredTrackHeight = 314;
   const geometry = boardScrollRailGeometry(1_200, 600, measuredTrackHeight, 42, 300);
   assert.equal(geometry.thumbTravel, measuredTrackHeight - geometry.thumbHeight);

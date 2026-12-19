@@ -5,20 +5,6 @@ export type BoardScrollRailGeometry = {
   thumbTop: number;
 };
 
-export const BOARD_NAV_BAR_HEIGHT = 78;
-
-export function boardStopDockGeometry(navBarHeight = BOARD_NAV_BAR_HEIGHT, dockHeight = 48, navGap = 14): {
-  clearance: number;
-  bottom: number;
-  modalInset: number;
-} {
-  return {
-    clearance: dockHeight + navGap,
-    bottom: navBarHeight + navGap,
-    modalInset: navBarHeight + dockHeight + navGap,
-  };
-}
-
 export function boardNeedsScrollRail(input: {
   navigation: 'pages' | 'scroll';
   filteredSoundCount: number;

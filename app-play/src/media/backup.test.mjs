@@ -46,7 +46,7 @@ export const Paths={document:{uri:'file:///documents'},cache:{uri:'file:///cache
 export class File { constructor(...parts){this.uri=parts.map(x=>x?.uri??x).reduce((a,b)=>a===undefined?String(b):join(a,b),undefined)} get name(){return this.uri.split('/').pop()} get exists(){return s.files.has(this.uri)} get size(){return s.files.get(this.uri)?.length??null} create(){if(this.exists)throw Error('exists');s.files.set(this.uri,new Uint8Array())} delete(){s.files.delete(this.uri)} text(){return Promise.resolve(new TextDecoder().decode(s.files.get(this.uri)))} write(text){s.files.set(this.uri,new TextEncoder().encode(text))} async copy(destination,options){if(!this.exists)throw Error('missing source');const uri=destination instanceof Directory?join(destination.uri,this.name):destination.uri;if(s.files.has(uri)&&!options?.overwrite)throw Error('exists');const bytes=s.files.get(this.uri);if(s.failCopy){s.files.set(uri,bytes.slice(0,Math.max(1,Math.floor(bytes.length/2))));throw Error('copy failed')}s.files.set(uri,bytes.slice())} open(mode){const uri=this.uri;if(mode==='w'&&!this.exists)this.create();let pos=0;let closed=false;return{readBytes(n){if(closed)throw Error('closed');const b=s.files.get(uri);const out=b.slice(pos,Math.min(b.length,pos+n));pos+=out.length;return out},writeBytes(chunk){if(closed)throw Error('closed');if(s.failWrite)throw Error('disk full');const before=s.files.get(uri)??new Uint8Array();const out=new Uint8Array(before.length+chunk.length);out.set(before);out.set(chunk,before.length);s.files.set(uri,out);if(uri.startsWith('file:///documents/play-library/')&&s.onCopyChunk){const mutate=s.onCopyChunk;s.onCopyChunk=null;mutate()}},close(){closed=true}}} }
 export class Directory { constructor(...parts){this.uri=parts.map(x=>x?.uri??x).reduce((a,b)=>a===undefined?String(b):join(a,b),undefined)} get name(){return this.uri.split('/').pop()} get exists(){return s.dirs.has(this.uri)} create(){s.dirs.add(this.uri)} delete(){for(const k of s.files.keys())if(k.startsWith(this.uri+'/'))s.files.delete(k);for(const k of [...s.dirs])if(k===this.uri||k.startsWith(this.uri+'/'))s.dirs.delete(k)} list(){const p=this.uri+'/';const rows=[];for(const k of s.files.keys())if(k.startsWith(p)&&!k.slice(p.length).includes('/'))rows.push(new File(k));return rows} createFile(name){const f=new File(this,name);if(f.exists)throw Error('exists');f.create();return f} static async pickDirectoryAsync(){if(s.pickerError)throw s.pickerError;return s.pickerDirectory} }
 `;
-const pickerStub = `export async function getDocumentAsync(){const s=globalThis.__backupStore;if(s.pickerPromise)return s.pickerPromise;return {canceled:false,assets:[{uri:s.pickedUri}]}}`;
+const pickerStub = `export async function getDocumentAsync(options){const s=globalThis.__backupStore;s.pickerOptions=options;if(s.pickerPromise)return s.pickerPromise;return {canceled:false,assets:[{uri:s.pickedUri}]}}`;
 const legacyPickerStub = `export const StorageAccessFramework={async requestDirectoryPermissionsAsync(){const s=globalThis.__backupStore;if(s.legacyPickerError)throw s.legacyPickerError;return s.legacyPickerResult}}`;
 const boardsStub = `const s=globalThis.__backupStore;export function loadBoards(){return s.boards}export function saveBoards(v){if(s.failBoards)throw Error('board snapshot failed');s.boards=v;return v}`;
 const presentationStub = `const s=globalThis.__backupStore;export function loadClipPresentations(){return s.presentations}export function parsePresentations(v){return v}export function setClipPresentation(id,v){s.presentations[id]=v}export function removeClipPresentation(id){delete s.presentations[id]}`;
@@ -229,6 +229,21 @@ test('directory picker fallback cancellation performs no writes', async (t) => {
   state.legacyPickerResult = { granted: false };
   assert.equal(await api.exportPlayBackup(), null);
   assert.deepEqual([...state.files.keys()], []);
+});
+
+test('backup picker allows Android ZIP variants and canceling leaves the library intact', async (t) => {
+  const { state, api } = await makeBackupModule(t);
+  const clips = structuredClone(state.clips);
+  const files = structuredClone(state.files);
+  state.pickerPromise = Promise.resolve({ canceled: true, assets: null });
+  assert.equal(await api.importPlayBackup(), null);
+  assert.equal(state.pickerOptions.multiple, false);
+  assert.equal(state.pickerOptions.copyToCacheDirectory, true);
+  for (const mime of ['application/zip', 'application/x-zip-compressed', 'application/x-zip', 'application/octet-stream']) {
+    assert.ok(state.pickerOptions.type.includes(mime));
+  }
+  assert.deepEqual(state.clips, clips);
+  assert.deepEqual(state.files, files);
 });
 
 test('abort while backup picker is open removes the returned DocumentPicker cache copy', async (t) => {

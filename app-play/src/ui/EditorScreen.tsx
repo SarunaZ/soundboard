@@ -10,5 +10,5 @@ export function EditorScreen({ theme, onCreate }: { theme: Theme; onCreate: (ini
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  content: { paddingTop: 6, paddingBottom: 20 },
+  content: { paddingTop: 8, paddingBottom: 20 },
 });

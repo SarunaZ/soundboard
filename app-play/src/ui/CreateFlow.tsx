@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Animated, AppState, BackHandler, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { play, stop, stopPad, subscribePlayback } from '../media/playbackEngine';
 import { useKeyboardInputReveal } from '../../../app-client/src/keyboard/useKeyboardInputReveal';
 import { disposeLocalAudioSource, invalidateLocalAudioRender, pickLocalAudioSource, renderLocalAudioRange, saveLocalAudioRender, type LocalAudioRender, type LocalAudioSource } from '../media/localAudio';
@@ -9,7 +9,7 @@ import { createDeviceRecordingRightsStorage, RecordingCommandGate, RecordingRigh
 import { createDeviceAudioCaptureController, getRecoverableDeviceAudioCapture, resumeDeviceAudioCaptureController, isDeviceAudioCaptureSupported, isDeviceAudioSourceAlreadyOwned, type DeviceAudioCaptureController, type DeviceAudioStatus } from '../media/deviceAudioCapture';
 import { disposeDraftArtwork, type DraftArtwork } from '../media/artwork';
 import type { LocalClip } from '../data/library';
-import { ActionButton, GradientFill, Panel } from './controls';
+import { ActionButton, Panel } from './controls';
 import type { Theme } from './theme';
 import { padGradientStops } from './PadGradient';
 import { allocateNextPadColorIndex } from '../data/preferences';
@@ -18,7 +18,7 @@ import { pickGalleryArtwork } from './ArtworkPicker';
 import { Icon } from './Icons';
 import { QuotaExceededError } from '../monetization/limits';
 import { pressSoundPadAnimation, releaseSoundPadAnimation, SoundPad } from './SoundPad';
-import { contrastForeground, textColorForBackground } from './contrast';
+import { contrastForeground, mixHex, textColorForBackground } from './contrast';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AddSoundSources } from './AddSoundSources';
 import { RecordingRightsModal } from './RecordingRightsModal';
@@ -61,6 +61,46 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const [startMs, setStartMs] = useState(0);
   const [endMs, setEndMs] = useState(0);
   const [fineTune, setFineTune] = useState(false);
+  const [trimLoop, setTrimLoop] = useState(false);
+  const trimPlayer = useAudioPlayer(null, { updateInterval: 50 });
+  const trimStatus = useAudioPlayerStatus(trimPlayer);
+  // Subscribe before preparing the local file. Fast loads can otherwise finish
+  // before the status hook starts listening to a newly created player.
+  const trimUri = source?.uri;
+  useEffect(() => {
+    if (trimUri) trimPlayer.replace(trimUri);
+  }, [trimPlayer, trimUri]);
+  const trimPlaybackRequest = useRef(0);
+  const trimLoopPending = useRef(false);
+  const trimPlaybackWanted = useRef(false);
+  const trimPositionMs = Math.max(0, Math.min(endMs - startMs, trimStatus.currentTime * 1000 - startMs));
+  useEffect(() => {
+    if (step !== 'trim' || !active) { trimPlaybackRequest.current += 1; trimPlaybackWanted.current = false; trimPlayer.pause(); return; }
+    if (trimPlaybackWanted.current && ((trimStatus.playing && trimStatus.currentTime * 1000 >= endMs) || trimStatus.didJustFinish)) {
+      trimPlayer.pause();
+      if (!trimLoop) trimPlaybackWanted.current = false;
+      if (trimLoop && !trimLoopPending.current) {
+        trimLoopPending.current = true;
+        const request = ++trimPlaybackRequest.current;
+        void trimPlayer.seekTo(startMs / 1000).then(() => { if (request === trimPlaybackRequest.current) trimPlayer.play(); }).catch(() => setMessage('Could not repeat this preview.')).finally(() => { trimLoopPending.current = false; });
+      }
+    }
+  }, [active, step, trimStatus.currentTime, trimStatus.playing, trimStatus.didJustFinish, trimLoop, endMs, startMs, trimPlayer]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active') { trimPlaybackRequest.current += 1; trimPlaybackWanted.current = false; trimPlayer.pause(); } });
+    return () => { trimPlaybackRequest.current += 1; subscription.remove(); };
+  }, [trimPlayer]);
+  async function toggleTrimPreview() {
+    const request = ++trimPlaybackRequest.current;
+    if (trimStatus.playing) { trimPlaybackWanted.current = false; trimPlayer.pause(); return; }
+    trimPlaybackWanted.current = true;
+    try {
+      stop();
+      const position = trimPlayer.currentTime * 1000;
+      if (position < startMs || position >= endMs - 20) await trimPlayer.seekTo(startMs / 1000);
+      if (request === trimPlaybackRequest.current) trimPlayer.play();
+    } catch { setMessage('Could not play this preview. Try selecting the file again.'); }
+  }
   const [name, setName] = useState('');
   const icon = 'music';
   const [busy, setBusy] = useState(false);
@@ -810,6 +850,9 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
 
   function resetTrimPreview() {
     previewRequestRef.current += 1;
+    trimPlaybackRequest.current += 1;
+    trimPlaybackWanted.current = false;
+    trimPlayer.pause();
     const currentSource = sourceRef.current;
     if (currentSource) stopPad(currentSource.id);
     previewWasActiveRef.current = false;
@@ -919,7 +962,7 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   const steps: Array<{ id: Step; label: string }> = [{ id: 'source', label: 'Source' }, { id: 'trim', label: 'Trim' }, { id: 'details', label: 'Details' }];
   const activeIndex = steps.findIndex((item) => item.id === step);
   const deviceActive = Boolean(deviceStatus && ['requesting-permission', 'preparing', 'recording', 'stopping', 'ready'].includes(deviceStatus.state));
-  const activeStepColor = contrastForeground(theme.primary);
+  const activeStepColor = theme.accentInk;
   const recordingHintColor = textColorForBackground(theme.muted, theme.text, [theme.surface]);
   const previewColors = padGradientStops(draftColorIndex ?? 15);
   const previewClip: LocalClip | null = source && render ? {
@@ -928,17 +971,17 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
   } : null;
   return <View style={styles.root}>
     <View style={styles.header}>
-      <Pressable onPress={goBack} disabled={busy && Boolean(source) && !recordingRef.current} accessibilityRole="button" accessibilityLabel={recording ? 'Discard recording' : step === 'source' ? 'Cancel sound creation' : 'Back'} style={styles.back}><Icon name="back" size={24} color={theme.text} /></Pressable>
-      <Text style={{ color: theme.text, fontSize: 20, fontWeight: '800', flex: 1, textAlign: 'center' }}>{step === 'test' ? 'Test your sound' : 'Create a sound'}</Text>
-      <View style={styles.back} />
+      <Pressable onPress={goBack} disabled={busy && Boolean(source) && !recordingRef.current} accessibilityRole="button" accessibilityLabel={recording ? 'Discard recording' : step === 'source' ? 'Cancel sound creation' : 'Back'} style={styles.back}><Icon name="back" size={28} color={theme.text} /></Pressable>
+        <Text style={{ color: theme.text, fontSize: 20, lineHeight: 27, fontWeight: '700', letterSpacing: 0.4, top: 1.5, flex: 1, textAlign: 'center' }}>{step === 'test' ? 'Test your sound' : 'Create a sound'}</Text>
+      <View style={{ width: 36 }} />
     </View>
     {step !== 'test' ? <View accessibilityRole="progressbar" accessibilityLabel={`${steps[activeIndex]!.label}, step ${activeIndex + 1} of 3`} style={styles.progress}>
       <View pointerEvents="none" style={styles.connectorLayer}>
-        {steps.slice(1).map((item, index) => <View key={item.id} style={[styles.connector, { backgroundColor: activeIndex > index ? theme.primary : theme.border }]} />)}
+        {steps.slice(1).map((item, index) => <View key={item.id} style={[styles.connector, { backgroundColor: theme.border }]} />)}
       </View>
       {steps.map((item, index) => <View key={item.id} style={styles.progressItem}>
-        <View style={[styles.progressDot, { backgroundColor: index <= activeIndex ? theme.primary : theme.raised, borderColor: index <= activeIndex ? theme.primary : theme.border }]}>{index < activeIndex ? <Icon name="check" size={16} color={activeStepColor} /> : <Text style={{ color: index === activeIndex ? activeStepColor : theme.muted, fontSize: 12, fontWeight: '800' }}>{index + 1}</Text>}</View>
-        <Text numberOfLines={2} style={{ color: index === activeIndex ? theme.focus : theme.muted, fontSize: 11, fontWeight: index === activeIndex ? '800' : '500', textAlign: 'center', flexShrink: 1 }}>{item.label}</Text>
+        <View style={[styles.progressDot, { backgroundColor: index <= activeIndex ? theme.actionFill : theme.raised, borderColor: index <= activeIndex ? theme.actionFill : theme.border }]}>{index < activeIndex ? <Icon name="check" size={16} color={activeStepColor} /> : <Text style={{ color: index === activeIndex ? activeStepColor : theme.muted, fontSize: 12, fontWeight: '800' }}>{index + 1}</Text>}</View>
+        <Text numberOfLines={2} style={{ color: index === activeIndex ? theme.accent : theme.muted, fontSize: 11, lineHeight: 15, fontWeight: index === activeIndex ? '800' : '400', textAlign: 'center', flexShrink: 1 }}>{item.label}</Text>
       </View>)}
     </View> : null}
     <ScrollView ref={scrollRef} style={styles.scroll} onLayout={keyboardReveal.onViewportLayout} onScroll={keyboardReveal.onScroll} scrollEventThrottle={16} contentContainerStyle={step === 'test' ? [styles.testContent, { paddingTop: 28 }] : step === 'trim' ? styles.trimContent : step === 'details' ? styles.detailsContent : styles.content} keyboardShouldPersistTaps="handled">
@@ -976,17 +1019,25 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
 
       {step === 'trim' && source ? <>
         <View style={[styles.compactSource, { backgroundColor: theme.surface, borderColor: theme.border, marginBottom: 14 }]}>
-          <View style={[styles.compactSourceIcon, { backgroundColor: '#FFF873', experimental_backgroundImage: 'linear-gradient(135deg, #FFF873 0%, #E8AB19 100%)' }]}><Icon name={source.title === 'Microphone recording' ? 'mic' : 'music'} size={24} color="#FFFFFF" /></View>
-          <View style={styles.compactSourceText}><Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }} numberOfLines={1}>{source.title}</Text><Text style={{ color: theme.muted, fontSize: 12 }}>{formatTime(source.durationMs)} source · Max saved clip 01:00</Text></View>
+          <View style={[styles.compactSourceIcon, { backgroundColor: '#FFF873', experimental_backgroundImage: 'linear-gradient(135deg, #FFF873 0%, #E8AB19 100%)' }]}><Icon name={source.title === 'Microphone recording' ? 'mic' : 'music'} size={22} color="#241B35" /></View>
+          <View style={styles.compactSourceText}><Text style={{ color: theme.text, fontWeight: '700', letterSpacing: 0.3, fontSize: 14, lineHeight: 19 }} numberOfLines={1}>{source.title}</Text><Text style={{ color: theme.muted, fontSize: 12 }}>{formatTime(source.durationMs)} total · Up to 60 seconds</Text></View>
         </View>
         <View style={[styles.waveCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <Waveform peaks={source.peaks} durationMs={source.durationMs} startMs={startMs} endMs={endMs} onChange={setRange} theme={theme} />
-          <View style={styles.trimGuard}><Text style={[styles.trimGuardCopy, { color: theme.muted }]}>Selected clip <Text style={{ color: theme.accent, fontWeight: '900' }}>≤ 01:00</Text></Text><Text style={[styles.trimGuardCopy, styles.trimGuardRight, { flex: 2, color: theme.muted }]}>Long imports are trimmed, not discarded</Text></View>
+          <Waveform peaks={source.peaks} durationMs={source.durationMs} startMs={startMs} endMs={endMs} onChange={setRange} theme={theme} previewPositionMs={startMs + trimPositionMs} previewActive={trimStatus.playing} />
+          <View style={styles.previewTransport}>
+            <Pressable onPress={() => void toggleTrimPreview()} disabled={busy} accessibilityRole="button" accessibilityLabel={trimStatus.playing ? 'Pause preview' : 'Play preview'} style={[styles.previewButton, { backgroundColor: mixHex(theme.accent, theme.surface, 0.18), borderColor: theme.border }]}>
+              {trimStatus.playing ? <Icon name="pause" size={22} color={theme.accent} /> : <Icon name="play" size={22} color={theme.accent} />}
+              <Text style={{ color: theme.text, fontSize: 13, fontFamily: 'sans-serif-black', letterSpacing: 0.3 }}>{trimStatus.playing ? 'Pause preview' : 'Play preview'}</Text>
+            </Pressable>
+            <Pressable onPress={() => setTrimLoop(!trimLoop)} accessibilityRole="button" accessibilityState={{ selected: trimLoop }} accessibilityLabel="Loop selected clip" style={[styles.previewLoop, { backgroundColor: theme.raised, borderColor: trimLoop ? theme.accentText : theme.border }]}><Icon name="repeat" size={17} color={trimLoop ? theme.accentText : theme.muted} /><Text style={{ color: trimLoop ? theme.accentText : theme.muted, fontSize: 12, fontWeight: '800' }}>Loop</Text></Pressable>
+          </View>
+          <View accessibilityRole="progressbar" accessibilityLabel="Selection playback progress" accessibilityValue={{ min: 0, max: endMs - startMs, now: trimPositionMs }} style={[styles.previewProgress, { backgroundColor: mixHex(theme.accent, theme.raised, 0.14) }]}><View style={{ height: '100%', width: `${Math.min(100, trimPositionMs / Math.max(1, endMs - startMs) * 100)}%`, backgroundColor: theme.accent }} /></View>
+          <View style={styles.previewTimes}><Text style={{ color: theme.text, fontSize: 16 }}>{formatTime(trimPositionMs)}</Text><Text style={{ color: theme.text, fontSize: 16 }}>{formatTime(endMs - startMs)}</Text></View>
         </View>
         <Panel theme={theme} style={[styles.finePanel, { marginTop: 14 }]}>
           <Pressable onPress={() => setFineTune(!fineTune)} disabled={busy} accessibilityRole="button" accessibilityState={{ expanded: fineTune }} accessibilityLabel={fineTune ? 'Hide fine tune controls' : 'Show fine tune controls'} style={styles.fineDisclosure}>
-            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Fine tune</Text>
-            <View style={styles.fineRight}><Text style={{ color: theme.muted, fontWeight: '500', fontSize: 11 }}>(optional)</Text><Icon name="chevron" size={18} color={theme.muted} /></View>
+            <Text style={{ color: theme.text, fontFamily: 'sans-serif-black', fontSize: 13, letterSpacing: 0.4 }}>Fine tune</Text>
+            <View style={styles.fineRight}><Text style={{ color: theme.muted, fontWeight: '400', fontSize: 11 }}>(optional)</Text><Icon name="chevron" size={18} color={theme.muted} /></View>
           </Pressable>
           {fineTune ? <View style={styles.fineControls}>
             {(['start', 'end'] as const).map((which) => <View key={which} style={[styles.tuneSection, stackFineTuneControls && styles.tuneSectionStacked]}>
@@ -997,9 +1048,9 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
             </View>)}
           </View> : null}
         </Panel>
-        <Pressable accessibilityRole="button" accessibilityLabel={busy ? 'Preparing preview on a pad' : 'Preview this trim on a pad'} disabled={busy} onPress={() => void renderRange()} style={({ pressed }) => [styles.trimPrimary, { backgroundColor: theme.primaryGradient[0], experimental_backgroundImage: `linear-gradient(110deg, ${theme.primaryGradient[0]} 0%, ${theme.primaryGradient[1]} 100%)`, opacity: busy ? 0.45 : pressed ? 0.82 : 1 }]}>
-          <Icon name="play" size={18} color="#FFFFFF" /><Text style={styles.trimPrimaryLabel}>{busy ? 'Preparing…' : 'Preview on a pad'}</Text><Icon name="arrow-right" size={16} color="#FFFFFF" />
-        </Pressable>
+        <Text style={[styles.selectionInfo, { color: theme.muted }]}>Drag both waveform handles to select the moment. Fine tune is optional.</Text>
+        <View style={styles.flowSpacer} />
+        <ActionButton label={busy ? 'Preparing…' : 'Next'} onPress={() => void renderRange()} theme={theme} variant="primary" disabled={busy} buttonStyle={styles.detailsSave} textStyle={{ fontSize: 16 }} />
       </> : null}
 
       {step === 'test' && source && render && previewClip ? <View style={styles.testScreen}>
@@ -1012,25 +1063,25 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
       </View> : null}
 
       {step === 'details' && source && render ? <>
-        <Text style={[styles.detailsTitle, { color: theme.text }]}>Make it yours <Icon name="spark" size={16} color={theme.secondary} /></Text>
+         <Text style={[styles.detailsTitle, { color: theme.text }]}>Make it yours</Text>
         <Panel theme={theme} style={[styles.artworkPreviewCard, styles.artworkPreviewCardDetails]}>
           <View style={[styles.artworkPreview, { backgroundColor: theme.raised }]}>
-            {artwork && !artworkImageFailed ? <Image source={{ uri: artwork.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setArtworkImageFailed(true)} /> : <><GradientFill colors={theme.primaryGradient} vertical /><Icon name="music" size={37} color="#fff" /></>}
+            {artwork && !artworkImageFailed ? <Image source={{ uri: artwork.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setArtworkImageFailed(true)} /> : <><View style={[StyleSheet.absoluteFill, { backgroundColor: '#B179FF', experimental_backgroundImage: 'linear-gradient(135deg, #B179FF 0%, #7640EA 100%)' }]} /><Icon name="music" size={37} color="#fff" /></>}
           </View>
           <View style={styles.artworkSummary}>
-            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{artwork ? 'Gallery picture selected' : 'Optional artwork'}</Text>
-            <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 18 }}>{artwork ? 'This Gallery picture will be saved on this device with your sound.' : 'Choose a picture from your phone or keep the default music icon.'}</Text>
+            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, letterSpacing: 0.3 }}>{artwork ? 'Gallery picture selected' : 'Optional artwork'}</Text>
+            <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 18, letterSpacing: 0.12, top: 1 }}>{artwork ? 'This Gallery picture will be saved on this device with your sound.' : 'Choose a picture from your phone or keep the default icon.'}</Text>
           </View>
         </Panel>
-        <Text style={[styles.fieldLabel, { color: theme.muted }]}>SOUNDBITE NAME</Text>
+        <Text style={[styles.fieldLabel, { color: theme.muted }]}>Soundbite name</Text>
         <TextInput ref={nameInputRef} onFocus={() => { if (nameInputRef.current) keyboardReveal.onFocus(nameInputRef.current); }} onBlur={() => { if (nameInputRef.current) keyboardReveal.onBlur(nameInputRef.current); }} value={name} onChangeText={(value) => setName(value.slice(0, 100))} placeholder="Name this sound" placeholderTextColor={theme.muted} maxLength={100} selectionColor={theme.focus} accessibilityLabel="Soundbite name" style={[styles.soundNameInput, { color: theme.text, backgroundColor: theme.surface, borderColor: theme.border }]} />
         <View style={styles.artOptions}>
-          <Pressable onPress={() => { if (busy || imagePreparing) return; setArtMode('default'); clearArtwork(); }} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityState={{ selected: artMode === 'default', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'default' ? theme.raised : theme.surface, borderColor: artMode === 'default' ? theme.focus : theme.border, borderWidth: artMode === 'default' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="music" size={22} color={theme.focus} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Default</Text></Pressable>
-          <Pressable onPress={() => void chooseGalleryArtwork()} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityLabel="Open gallery" accessibilityState={{ selected: artMode === 'gallery', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'gallery' ? theme.raised : theme.surface, borderColor: artMode === 'gallery' ? theme.focus : theme.border, borderWidth: artMode === 'gallery' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="image" size={22} color={theme.focus} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }}>Open gallery</Text></Pressable>
+          <Pressable onPress={() => { if (busy || imagePreparing) return; setArtMode('default'); clearArtwork(); }} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityState={{ selected: artMode === 'default', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'default' ? theme.raised : theme.surface, borderColor: artMode === 'default' ? theme.focus : theme.border, borderWidth: artMode === 'default' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="music" size={26} color={theme.accent} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700', letterSpacing: 0.35 }}>Default</Text></Pressable>
+          <Pressable onPress={() => void chooseGalleryArtwork()} disabled={busy || imagePreparing} accessibilityRole="button" accessibilityLabel="Open gallery" accessibilityState={{ selected: artMode === 'gallery', disabled: busy || imagePreparing }} style={[styles.artOption, { backgroundColor: artMode === 'gallery' ? theme.raised : theme.surface, borderColor: artMode === 'gallery' ? theme.focus : theme.border, borderWidth: artMode === 'gallery' ? 2 : 1, opacity: busy || imagePreparing ? 0.6 : 1 }]}><Icon name="image" size={26} color={theme.accent} /><Text style={{ color: theme.text, fontSize: 12, fontWeight: '700', letterSpacing: 0.35 }}>Open gallery</Text></Pressable>
         </View>
-        <Text style={[styles.detailHint, { color: theme.muted }]}>{artwork ? 'Your sound and Gallery picture will be stored on this device for offline use.' : 'Artwork is optional. Images you choose stay on this device for offline use. You can save a picture from your browser to your gallery first.'}</Text>
+        <Text style={[styles.detailHint, { color: theme.muted }]}>{artwork ? 'Your sound and Gallery picture will be stored on this device for offline use.' : 'Artwork is optional. Images you choose are kept on your device for offline use. You can save a picture from your browser to your gallery first.'}</Text>
         <View style={styles.flowSpacer} />
-        <ActionButton label={busy ? 'Saving…' : imagePreparing ? 'Preparing image…' : 'Save soundbite'} onPress={() => void save()} theme={theme} variant="primary" disabled={busy || imagePreparing || !name.trim()} buttonStyle={styles.detailsSave} />
+        <ActionButton label={busy ? 'Saving…' : imagePreparing ? 'Preparing image…' : 'Save soundbite'} onPress={() => void save()} theme={theme} variant="primary" disabled={busy || imagePreparing || !name.trim()} buttonStyle={styles.detailsSave} textStyle={{ fontSize: 16 }} />
       </> : null}
       {message ? <Text accessibilityLiveRegion="polite" style={{ color: libraryQuotaError || /could not|failed|microphone access is off|denied|recording is empty|too short|stopped when the app/i.test(message.toLowerCase()) ? theme.danger : theme.muted }}>{message}</Text> : null}
       {libraryQuotaError ? <View style={styles.quotaActions}>
@@ -1045,8 +1096,9 @@ export function CreateFlow({ active = true, theme, target, initialAction, librar
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 }, header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 12 }, back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  progress: { flexDirection: 'row', alignItems: 'flex-start', position: 'relative', paddingBottom: 16 }, progressItem: { flex: 1, alignItems: 'center', gap: 5 }, progressDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', zIndex: 1 }, connectorLayer: { position: 'absolute', top: 13, left: '16.666%', right: '16.666%', height: 2, flexDirection: 'row' }, connector: { height: 2, flex: 1 },
-  scroll: { flex: 1 }, content: { gap: 12, paddingBottom: 20 }, testContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 54, paddingBottom: 12 }, testScreen: { width: '100%', alignItems: 'center', justifyContent: 'center', gap: 16 }, testPad: { width: 210, aspectRatio: 0.88, maxWidth: '100%', borderWidth: 1, borderRadius: 20, overflow: 'hidden' }, testTimes: { fontSize: 14, fontVariant: ['tabular-nums'], fontWeight: '700', textAlign: 'center' }, testFooter: { flexDirection: 'row', gap: 10 }, card: { gap: 14 }, sourceScreen: { gap: 10, paddingTop: 4 }, sourceCard: { minHeight: 82, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 }, sourceIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, sourceCardCopy: { flex: 1, gap: 4 }, currentDraft: { gap: 10 }, recordingPanel: { minHeight: 230, justifyContent: 'center', alignItems: 'center', gap: 16, borderColor: '#ff526b' }, recordingHeadline: { flexDirection: 'row', alignItems: 'center', gap: 10 }, recordingDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#ff304f' }, compactSource: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1 }, compactSourceIcon: { width: 55, height: 55, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, compactSourceText: { flex: 1, gap: 2, minWidth: 0 }, waveCard: { borderRadius: 18, borderWidth: 1, padding: 15, gap: 0 }, finePanel: { paddingHorizontal: 12, paddingVertical: 10, gap: 0, borderRadius: 17 }, fineDisclosure: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, fineRight: { flexDirection: 'row', alignItems: 'center', gap: 8 }, fineControls: { gap: 10, paddingBottom: 12 }, tuneSection: { flexDirection: 'row', alignItems: 'center', gap: 8 }, tuneSectionStacked: { flexDirection: 'column', alignItems: 'stretch', gap: 6 }, tuneLabels: { flexDirection: 'row', alignItems: 'center', gap: 2 }, tuneLabelsStacked: { justifyContent: 'space-between' }, tuneButtons: { flex: 1, flexDirection: 'row', flexWrap: 'nowrap', gap: 4 }, tuneButtonsGrid: { flex: 0, width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, tuneButton: { minHeight: 44, minWidth: 0, flex: 1, borderRadius: 12, borderWidth: 1, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, tuneButtonGrid: { minHeight: 48, flex: 0, width: '47%' },
-  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreviewCardDetails: { marginBottom: 19 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 7 }, detailsTitle: { fontSize: 18, lineHeight: 22, fontWeight: '800', marginBottom: 11 }, fieldLabel: { color: '#baa8ad', fontSize: 11, lineHeight: 15, fontWeight: '800', letterSpacing: 1.1, marginTop: 18, marginBottom: 7 }, soundNameInput: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 13, fontSize: 16 }, artOptions: { flexDirection: 'row', gap: 8, marginVertical: 16 }, artOption: { flex: 1, minHeight: 88, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, detailHint: { fontSize: 12, lineHeight: 18 }, detailsSave: { minHeight: 54, marginTop: 14, borderRadius: 14 }, trimContent: { gap: 0, flexGrow: 1, paddingBottom: 20 }, detailsContent: { gap: 0, flexGrow: 1, paddingBottom: 20 }, flowSpacer: { flexGrow: 1, minHeight: 12 }, trimGuard: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 11 }, trimGuardCopy: { flex: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' }, trimGuardRight: { textAlign: 'right' }, trimPrimary: { minHeight: 54, borderRadius: 14, marginTop: 14, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 }, trimPrimaryLabel: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' }, quotaActions: { flexDirection: 'row', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  previewTransport: { flexDirection: 'row', gap: 8, marginBottom: 13 }, previewButton: { flex: 1, minHeight: 46, borderWidth: 1, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 }, previewLoop: { width: 86, minHeight: 46, borderWidth: 1, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 }, previewProgress: { height: 7, borderRadius: 99, overflow: 'hidden' }, previewTimes: { flexDirection: 'row', justifyContent: 'space-between', minHeight: 21 }, selectionInfo: { fontSize: 12, lineHeight: 16, marginTop: 8 },
+  root: { flex: 1 }, header: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 56, marginBottom: 7 }, back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  progress: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', position: 'relative', paddingBottom: 20 }, progressItem: { flex: 1, alignItems: 'center', gap: 5 }, progressDot: { width: 27, height: 27, borderRadius: 14, borderWidth: 0, alignItems: 'center', justifyContent: 'center', zIndex: 1 }, connectorLayer: { position: 'absolute', top: 13, left: '16.666%', right: '16.666%', height: 2, flexDirection: 'row' }, connector: { height: 2, flex: 1 },
+  scroll: { flex: 1 }, content: { gap: 12, paddingBottom: 20 }, testContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 54, paddingBottom: 12 }, testScreen: { width: '100%', alignItems: 'center', justifyContent: 'center', gap: 16 }, testPad: { width: 210, aspectRatio: 0.88, maxWidth: '100%', borderWidth: 1, borderRadius: 20, overflow: 'hidden' }, testTimes: { fontSize: 14, fontVariant: ['tabular-nums'], fontWeight: '700', textAlign: 'center' }, testFooter: { flexDirection: 'row', gap: 10 }, card: { gap: 14 }, sourceScreen: { gap: 10, paddingTop: 4 }, sourceCard: { minHeight: 82, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 }, sourceIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, sourceCardCopy: { flex: 1, gap: 4 }, currentDraft: { gap: 10 }, recordingPanel: { minHeight: 230, justifyContent: 'center', alignItems: 'center', gap: 16, borderColor: '#ff526b' }, recordingHeadline: { flexDirection: 'row', alignItems: 'center', gap: 10 }, recordingDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#ff304f' }, compactSource: { minHeight: 81, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1 }, compactSourceIcon: { width: 55, height: 55, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, compactSourceText: { flex: 1, gap: 6, minWidth: 0 }, waveCard: { borderRadius: 18, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 14, gap: 0 }, finePanel: { boxShadow: 'none', paddingHorizontal: 18, paddingVertical: 10, gap: 0, borderRadius: 17 }, fineDisclosure: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }, fineRight: { flexDirection: 'row', alignItems: 'center', gap: 2, top: -1 }, fineControls: { gap: 10, paddingBottom: 12 }, tuneSection: { flexDirection: 'row', alignItems: 'center', gap: 8 }, tuneSectionStacked: { flexDirection: 'column', alignItems: 'stretch', gap: 6 }, tuneLabels: { flexDirection: 'row', alignItems: 'center', gap: 2 }, tuneLabelsStacked: { justifyContent: 'space-between' }, tuneButtons: { flex: 1, flexDirection: 'row', flexWrap: 'nowrap', gap: 4 }, tuneButtonsGrid: { flex: 0, width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, tuneButton: { minHeight: 44, minWidth: 0, flex: 1, borderRadius: 12, borderWidth: 1, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, tuneButtonGrid: { minHeight: 48, flex: 0, width: '47%' },
+  artworkPreviewCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }, artworkPreviewCardDetails: { boxShadow: 'none', marginBottom: 18, borderRadius: 17 }, artworkPreview: { width: 86, height: 86, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, artworkSummary: { flex: 1, gap: 12, paddingBottom: 12 }, detailsTitle: { fontSize: 20, top: 1.5, lineHeight: 27, letterSpacing: 0.4, fontFamily: 'sans-serif-black', marginBottom: 11 }, fieldLabel: { fontSize: 11, lineHeight: 15, letterSpacing: 0.2, fontFamily: 'sans-serif-black', marginTop: 19, marginBottom: 7 }, soundNameInput: { minHeight: 47, borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 13, fontSize: 16 }, artOptions: { flexDirection: 'row', gap: 8, marginVertical: 16 }, artOption: { flex: 1, minHeight: 88, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }, detailHint: { fontSize: 12, lineHeight: 18, letterSpacing: 0.12, marginTop: 12, marginBottom: 12 }, detailsSave: { minHeight: 44, marginTop: 14, borderRadius: 22 }, trimContent: { gap: 0, flexGrow: 1, paddingBottom: 22 }, detailsContent: { gap: 0, flexGrow: 1, paddingBottom: 22 }, flowSpacer: { flexGrow: 1, minHeight: 12 }, trimGuard: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 11 }, trimGuardCopy: { flex: 1, fontSize: 11, lineHeight: 15, fontWeight: '700' }, trimGuardRight: { textAlign: 'right' }, trimPrimary: { minHeight: 54, borderRadius: 14, marginTop: 14, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 }, trimPrimaryLabel: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' }, quotaActions: { flexDirection: 'row', gap: 8 }, footer: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

@@ -37,8 +37,15 @@ Builds remain unsigned and unpublished until the owner completes Play Console,
 privacy, rights and release checks. Earlier notes below that describe capture as
 test-only are historical and do not describe the approved final scope.
 
-The current design authority is the [October 24 handoff](../docs/design/StimmyzApp_Astra_Board_Modal_Protected_Hold_2026-10-24/DESIGN_SOURCE_OF_TRUTH.md),
-with the owner's later interaction changes recorded in the [implementation record](../docs/play-board-modal-protected-2026-10-24.md).
+The December 16 Stimmyz Hallmark HTML prototype defines the current appearance.
+Settings → Appearance → Stim-trey switches between Marshmallow and Classic
+independently of the color theme. Existing preferences without a tray choice
+use Marshmallow. Its 100dp tray has 8dp side and bottom margins. At heights up
+to 720dp it uses an 86dp tray and 4dp bottom margin. Classic uses 78dp.
+The Android safe area sits outside those measurements.
+
+The [October interaction record](../docs/play-board-modal-protected-2026-10-24.md)
+describes the retained playback and editing gestures.
 Edit board opens a settings dialog; closing it keeps editing active. Board names
 can be changed there. Pads start sound immediately on touch, and a one-second hold
 protects the current sound from other taps. Protected pads use a disabled style
@@ -47,8 +54,11 @@ Stop target. A visible scroll rail provides a dedicated gesture area beside the
 grid, with a brief animated cue that respects Reduce Motion. Board settings also
 let each board place its rail on the left or right. See the
 [gesture feedback regression record](../docs/play-gesture-feedback-2026-10-24.md).
-Stop all floats above navigation without changing the board viewport or covering
-either rail edge. The rail uses arrows and a grip without a visible text label.
+Board reserves 60dp above navigation for the playing count and Stop all.
+The area stays empty when idle so the grid keeps its position.
+On a full page, Quick add remains available during playback. Edit board also
+shows a trailing page with a free slot for another sound.
+The rail uses arrows and a grip without a visible text label.
 Its visible body is 24dp wide, with a 48dp dedicated drag area for comfortable use.
 Prev/Next page controls have a 12dp gap above them, separating them from the pads.
 The one-second hold perimeter remains visible with system animations disabled;
@@ -58,16 +68,22 @@ Appearance is available only in Settings, with Vanilla, Peach, Mint, Snow, Ice,
 Chocolate, Grape, Nut and Blackberry. Saved Coffee preferences migrate to Chocolate.
 Artwork selection uses only the system gallery picker; previously saved private
 artwork remains readable offline. New clips receive persisted individual gradients.
-The Editor starts with its device-audio hero, and Library starts with search and
-sort. Earlier descriptions of six themes, online image selection and Library
-creation buttons below are historical.
+Editor starts with file import and offers microphone and device audio recording.
+Trim previews the selected range with pause and loop controls. Next renders
+the selection for the Test pad before naming and saving. Library starts with
+search and sort. Earlier descriptions of six themes, online image selection
+and Library creation buttons below are historical.
 
 This is the separate Play distribution root for Stimmyz. It has its own Android
 application ID (`dev.sarunas.soundboard.play`) and private data sandbox. Its
 entrypoint is `index.ts`; it does not mount the Dev app or import the Dev
 YouTube authoring flow.
 
-**Library → Import soundbites** copies saved clips and occupied pad placements
+**Library → Import backup or old Soundboard → ZIP file** opens the same backup
+picker as **Settings → Backup & restore → Import backup**. Select the original
+Stimmyz ZIP directly to merge sounds and boards and restore settings.
+
+**Library → Import backup or old Soundboard → Folder** copies saved clips and occupied pad placements
 from a shared folder created by the updated old app's **Export soundbites**
 action. Audio and names are retained without re-trimming; board layouts and
 settings are carried over while existing clips and boards stay in place.

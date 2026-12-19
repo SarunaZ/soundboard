@@ -550,7 +550,12 @@ export async function importPlayBackup(signal?: AbortSignal): Promise<PlayBackup
   let cacheUri: string | undefined;
   let stagedDirectory: Directory | undefined;
   try {
-    const picked = await DocumentPicker.getDocumentAsync({ type: ['application/zip', 'application/x-zip-compressed'], multiple: false, copyToCacheDirectory: true });
+    // Android providers may report an exported ZIP as generic binary data.
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: ['application/zip', 'application/x-zip-compressed', 'application/x-zip', 'application/octet-stream'],
+      multiple: false,
+      copyToCacheDirectory: true,
+    });
     if (picked.canceled || !picked.assets?.[0]) { abort(signal); return null; }
     cacheUri = picked.assets[0].uri;
     archive = new File(cacheUri);

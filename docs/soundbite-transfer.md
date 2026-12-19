@@ -5,13 +5,17 @@ Soundboard Library's saved audio into Stimmyz on the same Android device.
 Names, durations, creation dates and original audio bytes are preserved; audio
 is not trimmed or encoded again. Existing clips in either app stay in place.
 
+For a **Stimmyz backup ZIP**, open **Library → Import backup or old Soundboard
+→ ZIP file** and select the original ZIP. Leave it zipped. The steps below
+apply to folders exported by the old Soundboard app.
+
 ## On the phone
 
 1. In the old Soundboard/StimyzApp, open **Library → Export soundbites**.
 2. Choose a shared location in Android's folder picker, such as a folder under
    Documents, and allow access. The app creates a new `Soundboard-transfer-…`
    child folder there. Wait for the export-complete message.
-3. In Stimmyz, open **Library → Import soundbites** and select that exact
+3. In Stimmyz, open **Library → Import backup or old Soundboard → Folder** and select that exact
    `Soundboard-transfer-…` folder. Select the folder itself, not its parent or
    `manifest.json` file.
 4. After import, review the imported board and play the transferred sounds in
